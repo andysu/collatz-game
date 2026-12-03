@@ -23,15 +23,14 @@ import (
 // ID is the numeric family identifier passed to TASK.
 type ID int
 
-// Family IDs. Only C1, S1 and S3 are implemented so far; the others are
-// reserved for items 8.9.2 and 8.9.3.
+// Family IDs. P1 is reserved for item 8.9.3.
 const (
 	C1     ID = 1 // σ(n) for odd n
 	C5     ID = 2 // block parameters (a, q, w)
 	S1     ID = 3 // parity vector of n for k Terras steps
 	S2     ID = 4 // affine formula of a residue class
 	S3     ID = 5 // odd predecessor under (3x+1)/2
-	R2     ID = 6 // odd n with a long first descent
+	R2     ID = 6 // odd n with a long first descent and a given upper half
 	P1     ID = 7 // descent certificate of a residue class
 	NumIDs    = 8 // IDs are 1..NumIDs-1
 )
@@ -52,7 +51,7 @@ type Instance struct {
 	Family ID
 	Level  int
 	Params [2]*big.Int // nil for an unused parameter
-	want   []*big.Int  // expected answer of exact families
+	want   []*big.Int  // expected answer of exact families; nil for search families
 }
 
 // Family describes one task family.
@@ -62,6 +61,7 @@ type Family struct {
 	Version   int
 	AnswerLen int
 	generate  func(bits int, rng *rand.Rand) (params [2]*big.Int, want []*big.Int)
+	check     func(inst Instance, ans []*big.Int) bool // nil: the answer must equal want
 }
 
 // Generate draws an instance of level l (bits = BitsPerLevel·l).
@@ -73,6 +73,9 @@ func (f Family) Generate(level int, rng *rand.Rand) Instance {
 // Check reports whether ans is a correct answer to inst. ans must have
 // AnswerLen values; the slices are not kept.
 func (f Family) Check(inst Instance, ans []*big.Int) bool {
+	if f.check != nil {
+		return len(ans) == f.AnswerLen && f.check(inst, ans)
+	}
 	if len(ans) != len(inst.want) {
 		return false
 	}
@@ -88,6 +91,9 @@ var registry = map[ID]Family{
 	C1: {ID: C1, Name: "C1", Version: 1, AnswerLen: 1, generate: genC1},
 	S1: {ID: S1, Name: "S1", Version: 1, AnswerLen: 1, generate: genS1},
 	S3: {ID: S3, Name: "S3", Version: 1, AnswerLen: 1, generate: genS3},
+	C5: {ID: C5, Name: "C5", Version: 1, AnswerLen: 3, generate: genC5},
+	S2: {ID: S2, Name: "S2", Version: 1, AnswerLen: 2, generate: genS2},
+	R2: {ID: R2, Name: "R2", Version: 1, AnswerLen: 1, generate: genR2, check: checkR2},
 }
 
 // Lookup returns the family with the given ID.
@@ -134,6 +140,12 @@ func randomBits(bits int, rng *rand.Rand) *big.Int {
 	}
 	n := new(big.Int).SetBytes(buf)
 	return n.SetBit(n, bits-1, 1)
+}
+
+// randomBelow returns a uniform number in [0, 2^bits).
+func randomBelow(bits int, rng *rand.Rand) *big.Int {
+	n := randomBits(bits+1, rng)
+	return n.SetBit(n, bits, 0)
 }
 
 // Sigma returns σ(n) = min{k ≥ 1 : C^k(n) < n} for n > 1, or ok = false if
@@ -198,4 +210,79 @@ func Predecessor(m *big.Int) *big.Int {
 func genS3(bits int, rng *rand.Rand) ([2]*big.Int, []*big.Int) {
 	m := randomBits(bits, rng)
 	return [2]*big.Int{m, nil}, []*big.Int{Predecessor(m)}
+}
+
+// genC5: odd n ≡ 1 mod 4 (r(n) = 1) of exactly bits bits; the answer is the
+// block (a, q, w) of collatz.Block: a = v2(3n+1), z = T(n), z+1 = 2^q·u with
+// u odd, w = 2·3^(q-1)·u − 1 the next odd state with r = 1.
+func genC5(bits int, rng *rand.Rand) ([2]*big.Int, []*big.Int) {
+	n := randomBits(bits, rng)
+	n.SetBit(n, 0, 1)
+	n.SetBit(n, 1, 0)
+	b, err := collatz.Block(n)
+	if err != nil {
+		panic("tasks: C5 instance outside the block domain") // n is odd, > 1 and ≡ 1 mod 4
+	}
+	return [2]*big.Int{n, nil}, []*big.Int{new(big.Int).SetUint64(uint64(b.A)), new(big.Int).SetUint64(uint64(b.Q)), b.W}
+}
+
+// Affine returns (o, b) with T^k(n) = (3^o·n + b)/2^k for every n ≡ c mod
+// 2^k, where T is the Terras map (x/2 or (3x+1)/2) and 0 ≤ c < 2^k: o is the
+// number of odd steps among the first k, fixed by c.
+func Affine(c *big.Int, k int) (o, b *big.Int) {
+	x := new(big.Int).Set(c)
+	b = new(big.Int)
+	ones := 0
+	for i := 0; i < k; i++ {
+		if x.Bit(0) == 1 { // (3^o·n + b)/2^i is odd: the next value is (3^(o+1)·n + 3b + 2^i)/2^(i+1)
+			ones++
+			b.Mul(b, big.NewInt(3))
+			b.Add(b, new(big.Int).Lsh(big.NewInt(1), uint(i)))
+			x.Mul(x, big.NewInt(3))
+			x.Add(x, big.NewInt(1))
+		}
+		x.Rsh(x, 1)
+	}
+	return big.NewInt(int64(ones)), b
+}
+
+// genS2: the class c mod 2^k with c uniform in [0, 2^k) and k = bits; the
+// answer is (o, b) of Affine.
+func genS2(bits int, rng *rand.Rand) ([2]*big.Int, []*big.Int) {
+	c := randomBelow(bits, rng)
+	o, b := Affine(c, bits)
+	return [2]*big.Int{c, big.NewInt(int64(bits))}, []*big.Int{o, b}
+}
+
+// Tau is the R2 threshold for b-bit numbers: τ(b) = 3b. Measured with the
+// upper half fixed at random: 5 of the 8 possible upper halves of 8-bit
+// numbers, 118 of 128 at 16 bits and all at 24 bits admit a solution, and a
+// random odd lower half reaches τ with probability 9 %, 2.4 % and 1 %; at 64, 128
+// and 256 bits a search over lower halves ending in many 1 bits solved all of
+// 40 instances, while all ones alone fails for about half of them. σ of random
+// numbers barely depends on b (99.9th percentile about 140).
+func Tau(b int) int { return 3 * b }
+
+// genR2: the upper half of n is fixed at random: the parameters are base,
+// a b-bit number whose lower b/2 bits are 0, and τ(b). The organism chooses
+// the lower half; each instance earns once, like the computing families.
+func genR2(bits int, rng *rand.Rand) ([2]*big.Int, []*big.Int) {
+	low := uint(bits / 2)
+	base := new(big.Int).Lsh(randomBits(bits-int(low), rng), low)
+	return [2]*big.Int{base, big.NewInt(int64(Tau(bits)))}, nil
+}
+
+// checkR2 accepts an odd n with base ≤ n < base + 2^(b/2) (the upper half of
+// base, b = bit length of base) and σ(n) ≥ τ: the trajectory does not go below
+// n within τ − 1 steps. It spends at most τ − 1 steps.
+func checkR2(inst Instance, ans []*big.Int) bool {
+	n, base, tau := ans[0], inst.Params[0], inst.Params[1].Int64()
+	if n == nil || n.Bit(0) == 0 || n.Cmp(base) < 0 {
+		return false
+	}
+	if d := new(big.Int).Sub(n, base); d.BitLen() > base.BitLen()/2 {
+		return false
+	}
+	_, below := Sigma(n, uint64(tau-1))
+	return !below
 }

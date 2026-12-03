@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"testing"
 
+	"github.com/andysu/collatz-game/collatz"
 	"github.com/andysu/collatz-game/tasks"
 	"github.com/andysu/collatz-game/vm"
 )
@@ -90,8 +91,8 @@ func TestTaskPrices(t *testing.T) {
 	cfg.Upkeep, cfg.GenomeUpkeep = 0, 0
 	w, _, _ := emptyWorld(t, cfg)
 	o := place(w, s3Solver, 50_000, 0)
-	// C5 is disabled: one refused request.
-	place(w, []vm.Instr{{Op: vm.SET, A: 1, Imm: int64(tasks.C5)}, {Op: vm.SET, A: 2, Imm: 1},
+	// P1 is disabled: one refused request.
+	place(w, []vm.Instr{{Op: vm.SET, A: 1, Imm: int64(tasks.P1)}, {Op: vm.SET, A: 2, Imm: 1},
 		{Op: vm.TASK, A: 4, B: 1, C: 2}, {Op: vm.HALT}}, 50_000, 1)
 	if err := w.Step(); err != nil {
 		t.Fatal(err)
@@ -101,7 +102,7 @@ func TestTaskPrices(t *testing.T) {
 	if s.RequestCosts != 2*tc.RequestPrice || s.VerifyCosts != tc.VerifyPrice.S3 {
 		t.Fatalf("request costs %d, verify costs %d", s.RequestCosts, s.VerifyCosts)
 	}
-	if s.Tasks.S3.Correct != 1 || s.Tasks.C5.Requests != 1 || s.Tasks.C5.Issued != 0 || s.Tasks.C5.Level != 0 || o.Earned == 0 {
+	if s.Tasks.S3.Correct != 1 || s.Tasks.P1.Requests != 1 || s.Tasks.P1.Issued != 0 || s.Tasks.P1.Level != 0 || o.Earned == 0 {
 		t.Fatalf("%+v, earned %d", s.Tasks, o.Earned)
 	}
 	checkInvariants(t, w)
@@ -114,6 +115,7 @@ func solverWorld(t *testing.T) (*World, *memSink) {
 	cfg.MaxAge = 60
 	cfg.ReproduceThreshold, cfg.BirthCost, cfg.CopyCost = 20_000, 500, 5
 	cfg.Tasks.LevelWindow, cfg.Tasks.LevelMinAttempts = 20, 20
+	cfg.Tasks.Weights = PerFamily{C1: 1}
 	w, sink, _ := emptyWorld(t, cfg)
 	place(w, c1Solver, 20_000, 10)
 	place(w, c1Solver, 20_000, 90)
@@ -327,14 +329,68 @@ func TestLevelThresholdAndRequestLimit(t *testing.T) {
 
 	cfg.Tasks.MaxTasks = 2
 	w2, _, _ := emptyWorld(t, cfg)
-	// Two requests of the disabled C5, then C1: the third request is refused.
-	place(w2, []vm.Instr{{Op: vm.SET, A: 1, Imm: int64(tasks.C5)}, {Op: vm.SET, A: 2, Imm: 1},
+	// Two requests of the disabled P1, then C1: the third request is refused.
+	place(w2, []vm.Instr{{Op: vm.SET, A: 1, Imm: int64(tasks.P1)}, {Op: vm.SET, A: 2, Imm: 1},
 		{Op: vm.TASK, A: 4, B: 1, C: 2}, {Op: vm.TASK, A: 4, B: 1, C: 2},
 		{Op: vm.SET, A: 1, Imm: int64(tasks.C1)}, {Op: vm.TASK, A: 4, B: 1, C: 2}, {Op: vm.HALT}}, 50_000, 0)
 	if err := w2.Step(); err != nil {
 		t.Fatal(err)
 	}
-	if s := w2.Stats().Tasks; s.C5.Requests != 2 || s.C1.Requests != 1 || s.C1.Issued != 0 {
+	if s := w2.Stats().Tasks; s.P1.Requests != 2 || s.C1.Requests != 1 || s.C1.Issued != 0 {
 		t.Fatalf("%+v", s)
+	}
+}
+
+// An R2 instance earns once, whichever of its solutions is given.
+func TestR2Instance(t *testing.T) {
+	cfg := smallConfig()
+	cfg.Tasks.MaxTasks = 64
+	w, _, _ := emptyWorld(t, cfg)
+	w.levels[tasks.R2].open = 2
+	o := place(w, c1Solver, 50_000, 0)
+	e := &taskEnv{w: w, o: o, energy: big.NewInt(o.Energy)}
+	var sols []*big.Int
+	for len(sols) < 2 {
+		p, ok := e.Task(big.NewInt(int64(tasks.R2)), big.NewInt(2))
+		if !ok {
+			t.Fatal("refused")
+		}
+		sols = sols[:0]
+		for x := int64(1); x < 256; x += 2 {
+			n := new(big.Int).Add(p[0], big.NewInt(x))
+			if s, _ := tasks.Sigma(n, tasks.SigmaBudget); s >= p[1].Uint64() {
+				sols = append(sols, n)
+			}
+		}
+	}
+	inst := *e.open
+	if code := e.Answer([]*big.Int{sols[0]}); code != vm.AnswerReward {
+		t.Fatalf("first solution: code %d", code)
+	}
+	e.open = &inst
+	if code := e.Answer([]*big.Int{sols[1]}); code != vm.AnswerKnown {
+		t.Fatalf("second solution: code %d", code)
+	}
+	if len(e.successes) != 1 || e.stats.R2.Correct != 2 || e.stats.R2.Known != 1 {
+		t.Fatalf("%d successes, %+v", len(e.successes), e.stats.R2)
+	}
+}
+
+// Answers of several values reach the checker: C5 through the world's Env.
+func TestC5ThroughEnv(t *testing.T) {
+	cfg := smallConfig()
+	w, _, _ := emptyWorld(t, cfg)
+	o := place(w, c1Solver, 50_000, 0)
+	e := &taskEnv{w: w, o: o, energy: big.NewInt(o.Energy)}
+	p, ok := e.Task(big.NewInt(int64(tasks.C5)), big.NewInt(1))
+	if !ok || e.AnswerLen() != 3 {
+		t.Fatalf("issued %v, answer length %d", ok, e.AnswerLen())
+	}
+	blk, err := collatz.Block(p[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := e.Answer([]*big.Int{big.NewInt(int64(blk.A)), big.NewInt(int64(blk.Q)), blk.W}); code != vm.AnswerReward {
+		t.Fatalf("code %d", code)
 	}
 }

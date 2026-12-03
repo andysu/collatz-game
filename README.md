@@ -8,7 +8,7 @@
 
 ### Стан
 
-Реалізовано фазу 0 (математичне ядро та журнал відкриттів) і фазу 1 (перший живий світ: віртуальна машина організмів, геноми з мутаціями, довірений оцінювач, екосистема, запуск без інтерфейсу `cmd/cal` і веб-спостерігач). Фаза 2 (еволюція та вимір прогресу): готовий ряд метрик стану процесу й список кандидатів; решту фази призупинено. Фаза 3 — перехід на архітектуру CAL v1: [docs/ARCH.md](docs/ARCH.md) (архітектура), [docs/TRY.md](docs/TRY.md) (початкові дослідницькі напрями й алгоритми-засновники); закони першої версії погоджено; реалізовано місця популяції, двофазний тік, життєвий цикл і економіку (пункт 8.8), інфраструктуру завдань і сімейства C1, S1, S3 (пункт 8.9.1). Початкова концепція, за якою зроблено фази 0–2, — [HANDOFF.md](HANDOFF.md) (історичний документ); план робіт — [TODO.md](TODO.md).
+Реалізовано фазу 0 (математичне ядро та журнал відкриттів) і фазу 1 (перший живий світ: віртуальна машина організмів, геноми з мутаціями, довірений оцінювач, екосистема, запуск без інтерфейсу `cmd/cal` і веб-спостерігач). Фаза 2 (еволюція та вимір прогресу): готовий ряд метрик стану процесу й список кандидатів; решту фази призупинено. Фаза 3 — перехід на архітектуру CAL v1: [docs/ARCH.md](docs/ARCH.md) (архітектура), [docs/TRY.md](docs/TRY.md) (початкові дослідницькі напрями й алгоритми-засновники); закони першої версії погоджено; реалізовано місця популяції, двофазний тік, життєвий цикл і економіку (пункт 8.8), інфраструктуру завдань і сімейства C1, S1, S3 (пункт 8.9.1), C5, S2, R2 (пункт 8.9.2). Початкова концепція, за якою зроблено фази 0–2, — [HANDOFF.md](HANDOFF.md) (історичний документ); план робіт — [TODO.md](TODO.md).
 
 ### Вимоги
 
@@ -143,7 +143,7 @@ go test ./...
 | `max_age` | 1 000 тіків |
 | `seen_capacity` | 1 048 576 чисел (не більше 2^22) |
 | `vm` | паливо 10 000, кроки 10 000, 4 096 біт, 4 подання, 8 комірок пам'яті |
-| `tasks` | пул 50 000 за тік; ваги C1, S1, S3 по 1; запит 20; перевірка 5 × рівень для кожного сімейства; `reward_cap` 5 000 × рівень; 4 завдання за запуск; рівні до 64; вікно 100 тіків, 50 відповідей, понад 50 %; пам'ять на 2^20 оплачених екземплярів |
+| `tasks` | пул 50 000 за тік; ваги C1, C5, S1, S2, S3, R2 по 1; запит 20; перевірка 5 × рівень для кожного сімейства; `reward_cap` 5 000 × рівень; 4 завдання за запуск; рівні до 64; вікно 100 тіків, 50 відповідей, понад 50 %; пам'ять на 2^20 оплачених екземплярів |
 
 Економічні значення — точки відліку для калібрування. Запуски на значеннях за замовчуванням (seed 1, 2, 3): популяція з випадкових засновників вимирає між 1000-м і 1181-м тіком; жодної правильної відповіді на завдання, виплат пулу немає, доходи — лише рекорди. Світ із двох засновників, написаних уручну для C1 (тест `TestSolversLiveOnThePool`), живе з пулу 300 тіків, народжує нащадків і відкриває рівні C1. Засновники-алгоритми — пункт 8.13.
 
@@ -156,10 +156,13 @@ go test ./...
 | ID | Сімейство | Параметри | Відповідь |
 |---|---|---|---|
 | 1 | C1 | непарне n | σ(n) = min{k ≥ 1 : C^k(n) < n} |
+| 2 | C5 | непарне n ≡ 1 mod 4 (r(n) = 1) | блок (a, q, w): a = v₂(3n+1), z = T(n), z+1 = 2^q·u з непарним u, w = 2·3^(q−1)·u − 1 — наступний непарний стан з r = 1 (`collatz.Block`) |
 | 3 | S1 | n, k = 8·l | вектор парностей n на k кроків відображення Терраса (x/2 або (3x+1)/2): біт i — парність T^i(n) |
+| 4 | S2 | c, k = 8·l (0 ≤ c < 2^k) | (o, b): T^k(n) = (3^o·n + b)/2^k для всіх n ≡ c mod 2^k (T — відображення Терраса, o — кількість непарних кроків) |
 | 5 | S3 | m | непарне x з (3x+1)/2 = m (існує, лише якщо m ≡ 2 mod 3), інакше 0 |
+| 6 | R2 | base (b = 8·l біт, молодша половина нульова), τ(b) = 3b | непарне n зі старшою половиною base (base ≤ n < base + 2^(b/2)) і σ(n) ≥ τ(b); молодшу половину добирає організм |
 
-ID 2 (C5), 4 (S2), 6 (R2), 7 (P1) зарезервовано для пунктів 8.9.2–8.9.3; конфігурація з ненульовою вагою нереалізованого сімейства не приймається.
+Поріг τ(b) = 3b підібрано за замірами: розв'язок мають 5 з 8 можливих старших половин 8-бітних чисел, 118 зі 128 для 16 біт і всі для 24 біт; випадкова непарна молодша половина досягає порогу з імовірністю 9 %, 2,4 % і 1 %. Для 64, 128 і 256 біт пошук серед молодших половин із довгим хвостом одиниць розв'язав усі 40 перевірених екземплярів, тоді як самі одиниці не проходять приблизно для половини. Спільне завдання «будь-яке нове число» відкинуто: числа з довгим хвостом одиниць проходять поріг за будь-яких старших бітів, і лічильник отримував би винагороду без пошуку. Відповіді C5 і S2 на високих рівнях можуть бути довшими за `vm.max_bits`; такі екземпляри розв'язати неможливо. ID 7 (P1) зарезервовано для пункту 8.9.3; конфігурація з ненульовою вагою нереалізованого сімейства не приймається.
 
 ### Запуск (`cmd/cal`, пакет `runner`)
 
@@ -200,7 +203,7 @@ go run ./cmd/cal -serve 127.0.0.1:8080 -ticks 5000
 | `genome/` | Геноми: генерація, мутації, hash, серіалізація, тести |
 | `evaluator/` | Довірений оцінювач: метрики, ніші, вартість, нагороди, тести |
 | `ecosystem/` | Світ: місця популяції, двофазний тік, енергія й витрати, розмноження, завдання й пул, рівні, іммігранти для тестів, журнал подій, тести |
-| `tasks/` | Сімейства завдань v1: генератори екземплярів і перевірники (C1, S1, S3), потік екземплярів, тести |
+| `tasks/` | Сімейства завдань v1: генератори екземплярів і перевірники (C1, C5, S1, S2, S3, R2), потік екземплярів, тести |
 | `runner/` | Конфігурація JSON і запуск світу з записом результатів, тести |
 | `cmd/cal/` | Команда запуску (без інтерфейсу або з веб-спостерігачем), тести |
 | `visualizer/` | Веб-спостерігач: сервер, API, SSE, сторінка (`static/`), тести |
@@ -217,7 +220,7 @@ A closed digital environment in which a population of program organisms evolves 
 
 ### Status
 
-Phase 0 (mathematical core and discovery ledger) and phase 1 (first living world: organism virtual machine, genomes with mutations, trusted evaluator, ecosystem, headless runner `cmd/cal` and web observer) are done. Phase 2 (evolution and progress measurement): the process metrics series and the candidate list are ready; the rest of the phase is suspended. Phase 3 moves to the CAL v1 architecture: [docs/ARCH.md](docs/ARCH.md) (architecture) and [docs/TRY.md](docs/TRY.md) (initial research directions and founder algorithms), both in Ukrainian; the laws of the first version are agreed; population slots, the two-phase tick, the life cycle and the economy are implemented (item 8.8), as are the task infrastructure and the families C1, S1, S3 (item 8.9.1). The original concept behind phases 0–2 is [HANDOFF.md](HANDOFF.md) (historical, Ukrainian); the work plan is [TODO.md](TODO.md) (Ukrainian).
+Phase 0 (mathematical core and discovery ledger) and phase 1 (first living world: organism virtual machine, genomes with mutations, trusted evaluator, ecosystem, headless runner `cmd/cal` and web observer) are done. Phase 2 (evolution and progress measurement): the process metrics series and the candidate list are ready; the rest of the phase is suspended. Phase 3 moves to the CAL v1 architecture: [docs/ARCH.md](docs/ARCH.md) (architecture) and [docs/TRY.md](docs/TRY.md) (initial research directions and founder algorithms), both in Ukrainian; the laws of the first version are agreed; population slots, the two-phase tick, the life cycle and the economy are implemented (item 8.8), as are the task infrastructure and the families C1, S1, S3 (item 8.9.1) and C5, S2, R2 (item 8.9.2). The original concept behind phases 0–2 is [HANDOFF.md](HANDOFF.md) (historical, Ukrainian); the work plan is [TODO.md](TODO.md) (Ukrainian).
 
 ### Requirements
 
@@ -352,7 +355,7 @@ The CAL world (`docs/ARCH.md` 12.6, 14.5, 17.1, 28.0): a population of at most `
 | `max_age` | 1,000 ticks |
 | `seen_capacity` | 1,048,576 numbers (at most 2^22) |
 | `vm` | fuel 10,000, steps 10,000, 4,096 bits, 4 submissions, 8 memory cells |
-| `tasks` | pool 50,000 per tick; weights C1, S1, S3 of 1 each; request 20; verification 5 × level for every family; `reward_cap` 5,000 × level; 4 tasks per run; levels up to 64; window 100 ticks, 50 answers, over 50 %; memory of 2^20 paid instances |
+| `tasks` | pool 50,000 per tick; weights C1, C5, S1, S2, S3, R2 of 1 each; request 20; verification 5 × level for every family; `reward_cap` 5,000 × level; 4 tasks per run; levels up to 64; window 100 ticks, 50 answers, over 50 %; memory of 2^20 paid instances |
 
 The economic values are starting points for calibration. Runs with the defaults (seeds 1, 2, 3): the population of random founders dies out between ticks 1000 and 1181; not one correct task answer, no pool payments, the only income is records. A world of two hand-written C1 founders (test `TestSolversLiveOnThePool`) lives on the pool for 300 ticks, has descendants and opens C1 levels. Founder algorithms are item 8.13.
 
@@ -365,10 +368,13 @@ Registry of the CAL v1 task families (`docs/ARCH.md` 22.7): kernel code that gen
 | ID | Family | Parameters | Answer |
 |---|---|---|---|
 | 1 | C1 | odd n | σ(n) = min{k ≥ 1 : C^k(n) < n} |
+| 2 | C5 | odd n ≡ 1 mod 4 (r(n) = 1) | block (a, q, w): a = v₂(3n+1), z = T(n), z+1 = 2^q·u with odd u, w = 2·3^(q−1)·u − 1, the next odd state with r = 1 (`collatz.Block`) |
 | 3 | S1 | n, k = 8·l | parity vector of n for k steps of the Terras map (x/2 or (3x+1)/2): bit i is the parity of T^i(n) |
+| 4 | S2 | c, k = 8·l (0 ≤ c < 2^k) | (o, b): T^k(n) = (3^o·n + b)/2^k for all n ≡ c mod 2^k (T is the Terras map, o the number of odd steps) |
 | 5 | S3 | m | odd x with (3x+1)/2 = m (exists only if m ≡ 2 mod 3), otherwise 0 |
+| 6 | R2 | base (b = 8·l bits, lower half zero), τ(b) = 3b | odd n with the upper half of base (base ≤ n < base + 2^(b/2)) and σ(n) ≥ τ(b); the organism chooses the lower half |
 
-IDs 2 (C5), 4 (S2), 6 (R2), 7 (P1) are reserved for items 8.9.2–8.9.3; a configuration with a non-zero weight for an unimplemented family is rejected.
+The threshold τ(b) = 3b comes from measurements: 5 of the 8 possible upper halves of 8-bit numbers, 118 of 128 at 16 bits and all at 24 bits admit a solution; a random odd lower half reaches it with probability 9 %, 2.4 % and 1 %. At 64, 128 and 256 bits a search among lower halves with a long tail of ones solved all 40 tested instances, while all ones alone fails for about half of them. A shared task "any new number" was rejected: numbers with a long tail of ones pass the threshold whatever their upper bits, so a counter would earn without search. C5 and S2 answers at high levels may be longer than `vm.max_bits`; such instances cannot be solved. ID 7 (P1) is reserved for item 8.9.3; a configuration with a non-zero weight for an unimplemented family is rejected.
 
 ### Running (`cmd/cal`, package `runner`)
 
@@ -409,7 +415,7 @@ The page `http://127.0.0.1:8080/` shows the world while it runs; after the run i
 | `genome/` | Genomes: generation, mutation, hash, serialization, tests |
 | `evaluator/` | Trusted evaluator: metrics, niches, cost, rewards, tests |
 | `ecosystem/` | World: population slots, two-phase tick, energy and costs, reproduction, tasks and pool, levels, test immigrants, event log, tests |
-| `tasks/` | Task families v1: instance generators and checkers (C1, S1, S3), instance stream, tests |
+| `tasks/` | Task families v1: instance generators and checkers (C1, C5, S1, S2, S3, R2), instance stream, tests |
 | `runner/` | JSON configuration and running the world with result files, tests |
 | `cmd/cal/` | Run command (headless or with the web observer), tests |
 | `visualizer/` | Web observer: server, API, SSE, page (`static/`), tests |

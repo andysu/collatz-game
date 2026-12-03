@@ -65,11 +65,11 @@ func (w PerFamily) sum() int64 {
 	return s
 }
 
-// DefaultTasks is the initial task economy: the three implemented families
-// with equal shares.
+// DefaultTasks is the initial task economy: the implemented families with
+// equal shares.
 var DefaultTasks = TasksConfig{
 	Pool:             50_000,
-	Weights:          PerFamily{C1: 1, S1: 1, S3: 1},
+	Weights:          PerFamily{C1: 1, C5: 1, S1: 1, S2: 1, S3: 1, R2: 1},
 	RequestPrice:     20,
 	VerifyPrice:      PerFamily{C1: 5, C5: 5, S1: 5, S2: 5, S3: 5, R2: 5, P1: 5},
 	RewardCap:        5_000,
@@ -123,7 +123,7 @@ type FamilyStats struct {
 	Issued   uint64 `json:"issued"`   // instances issued
 	Correct  uint64 `json:"correct"`
 	Wrong    uint64 `json:"wrong"`
-	Known    uint64 `json:"known"`    // correct answers to instances answered before (ARCH 14.4); not paid
+	Known    uint64 `json:"known"`    // correct answers to instances paid before (ARCH 14.4); not paid
 	Rewarded uint64 `json:"rewarded"` // new correct answers that received a positive pool share
 	Paid     int64  `json:"paid"`     // pool energy paid
 }
@@ -186,9 +186,10 @@ type success struct {
 	known  bool // set in the commit phase when a smaller ID answered the same instance in this tick
 }
 
-// instanceKey identifies a task instance: family and parameters. An instance
-// earns once in a run (ARCH 14.4, 22.7 item 8); the answer is a function of the
-// instance, so the instance hash is the hash of the canonical answer.
+// instanceKey identifies a task instance: family and parameters. An
+// instance earns once in a run (ARCH 14.4, 22.7 item 8): for computing
+// families the correct answer is a function of the instance; an R2 instance
+// earns once whichever of its solutions is given.
 type instanceKey [16]byte
 
 func keyOf(inst tasks.Instance) instanceKey {
