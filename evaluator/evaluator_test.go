@@ -185,6 +185,25 @@ func TestBudgetLimitsMetrics(t *testing.T) {
 	if len(out.Records) != 1 || out.Records[0].Metric != ledger.OddFirstDescentTime || out.Cost != 10+50+41 {
 		t.Fatalf("%+v", out)
 	}
+	if !out.Undescended {
+		t.Fatal("27 with budget 50 must be reported as undescended")
+	}
+}
+
+func TestUndescended(t *testing.T) {
+	cfg := DefaultConfig
+	cfg.Budget = 96 // first_descent_time(27) = 96: just enough
+	e, _ := newEval(t, cfg)
+	for _, n := range []int64{27, 1, 2, 0, -27, 1 << 20} {
+		if out, _ := e.Evaluate(sub(n, "a")); out.Undescended {
+			t.Errorf("%d: undescended", n)
+		}
+	}
+	cfg.Budget = 95
+	e, _ = newEval(t, cfg)
+	if out, _ := e.Evaluate(sub(27, "a")); !out.Undescended {
+		t.Error("27 with budget 95: not undescended")
+	}
 }
 
 func TestBucketBitsAndBigNumbers(t *testing.T) {

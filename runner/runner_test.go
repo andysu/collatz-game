@@ -6,12 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/andysu/colatz-game/collatz"
 	"github.com/andysu/colatz-game/ecosystem"
 	"github.com/andysu/colatz-game/ledger"
 )
@@ -60,6 +62,7 @@ func TestLoadConfig(t *testing.T) {
 		"negative energy":   `{"world": {"initial_energy": -5}}`,
 		"too many ticks":    `{"ticks": 1099511627777}`,
 		"vm bits too large": `{"world": {"vm": {"max_bits": 2000000}}}`,
+		"metrics_every":     `{"metrics_every": 1099511627777}`,
 	} {
 		if _, err := LoadConfig(strings.NewReader(in)); !errors.Is(err, ErrInvalidConfig) {
 			t.Errorf("%s: error = %v", name, err)
@@ -82,6 +85,8 @@ func readSummary(t *testing.T, dir string) Summary {
 
 func TestRunWritesResults(t *testing.T) {
 	cfg := shortConfig()
+	cfg.MetricsEvery = 10
+	cfg.World.Seed = 6 // a seed whose organisms submit odd numbers and set records
 	dir := filepath.Join(t.TempDir(), DirName(cfg.World.Seed, fixed()))
 	var progress bytes.Buffer
 	sum, err := Run(context.Background(), cfg, dir, Options{Now: fixed, Progress: &progress, Every: 10})
@@ -139,6 +144,51 @@ func TestRunWritesResults(t *testing.T) {
 		t.Fatalf("events %v, stats %+v", kinds, s)
 	}
 
+	// metrics.jsonl: ticks 0, 10, ..., 40; the windows add up to the final
+	// counters and the last line agrees with the summary.
+	lines := readMetrics(t, dir)
+	var total Window
+	for i, m := range lines {
+		if m.Tick != uint64(10*i) || (i > 0 && m.Window.Ticks != 10) {
+			t.Fatalf("line %d: tick %d window %d", i, m.Tick, m.Window.Ticks)
+		}
+		w := m.Window
+		total.Births += w.Births
+		total.Deaths += w.Deaths
+		total.Immigrants += w.Immigrants
+		total.Submissions += w.Submissions
+		total.NewNumbers += w.NewNumbers
+		total.Candidates += w.Candidates
+		total.Records += w.Records
+		total.Rewards += w.Rewards
+		total.Costs += w.Costs
+		total.Immigration += w.Immigration
+		total.Dissipated += w.Dissipated
+		if i > 0 && m.AliveEnergy-lines[i-1].AliveEnergy != w.Immigration+w.Rewards-w.Costs-w.Dissipated {
+			t.Fatalf("line %d: energy balance does not hold: %+v", i, m)
+		}
+	}
+	last := lines[len(lines)-1]
+	if len(lines) != 5 || lines[0].Population != 40 || lines[0].FoundersAlive != 40 || lines[0].Window != (Window{}) {
+		t.Fatalf("%d lines, first %+v", len(lines), lines[0])
+	}
+	want := Window{Births: s.Births, Deaths: s.Deaths, Immigrants: s.Immigrants, Submissions: s.Submissions,
+		NewNumbers: s.NewNumbers, Candidates: s.Candidates, Records: s.Records, Rewards: s.Rewards, Costs: s.Costs,
+		Immigration: s.Immigration, Dissipated: s.Dissipated}
+	total.Ticks = 0
+	if total != want {
+		t.Fatalf("windows add up to %+v, stats %+v", total, want)
+	}
+	if last.Population != s.Population || last.Families != sum.Families || last.MaxGeneration != sum.MaxGeneration ||
+		last.Records != s.Records || last.Niches != sum.Niches || last.AliveEnergy != s.AliveEnergy ||
+		last.TicksSinceRecord != s.Tick-s.LastRecordTick || last.SubmittersAlive > last.Population ||
+		last.ImmigrantsAlive > last.FoundersAlive || s.Submissions == 0 || s.NewNumbers == 0 {
+		t.Fatalf("last line %+v, summary %+v", last, sum)
+	}
+	if c := readCandidates(t, dir); uint64(len(c)) != s.Candidates || kinds[ecosystem.EventCandidate] != s.Candidates {
+		t.Fatalf("%d candidates, %d events, stats %d", len(c), kinds[ecosystem.EventCandidate], s.Candidates)
+	}
+
 	// The same directory cannot be reused.
 	if _, err := Run(context.Background(), cfg, dir, Options{Now: fixed}); err == nil {
 		t.Fatal("existing run directory reused")
@@ -153,9 +203,14 @@ func TestRunIsDeterministic(t *testing.T) {
 		if _, err := Run(context.Background(), cfg, dir, Options{Now: fixed}); err != nil {
 			t.Fatal(err)
 		}
-		ev, _ := os.ReadFile(filepath.Join(dir, "events.jsonl"))
+		var all []byte
+		for _, name := range []string{"events.jsonl", "metrics.jsonl", "candidates.jsonl", "summary.json"} {
+			b, _ := os.ReadFile(filepath.Join(dir, name))
+			b = bytes.ReplaceAll(b, []byte(dir), nil) // summary.json holds the directory
+			all = append(all, b...)
+		}
 		led, _ := os.ReadFile(filepath.Join(dir, "ledger.jsonl"))
-		return ev, led
+		return all, led
 	}
 	ea, la := read("a")
 	eb, lb := read("b")
@@ -175,6 +230,10 @@ func TestRunStops(t *testing.T) {
 		}
 		if readSummary(t, dir).Stopped != StopExtinct {
 			t.Fatal("summary.json")
+		}
+		// Default metrics_every 100: tick 0 and the stop.
+		if m := readMetrics(t, dir); len(m) != 2 || m[1].Tick != 2 || m[1].Population != 0 || m[1].Window.Ticks != 2 {
+			t.Fatalf("metrics %+v", m)
 		}
 	})
 	t.Run("interrupted", func(t *testing.T) {
@@ -203,5 +262,61 @@ func TestDirName(t *testing.T) {
 	loc := time.FixedZone("X", 2*3600)
 	if got := DirName(7, time.Date(2026, 12, 3, 14, 5, 6, 0, loc)); got != "7-20261203T120506Z" {
 		t.Fatal(got)
+	}
+}
+
+func readLines[T any](t *testing.T, path string) []T {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var out []T
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		var v T
+		dec := json.NewDecoder(bytes.NewReader(sc.Bytes()))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&v); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+func readMetrics(t *testing.T, dir string) []Metrics {
+	return readLines[Metrics](t, filepath.Join(dir, "metrics.jsonl"))
+}
+
+func readCandidates(t *testing.T, dir string) []Candidate {
+	return readLines[Candidate](t, filepath.Join(dir, "candidates.jsonl"))
+}
+
+func TestRunCandidates(t *testing.T) {
+	cfg := shortConfig()
+	cfg.World.Seed = 6
+	cfg.Evaluator.Budget = 3 // only n ≡ 1 (mod 4) descends within 3 steps
+	dir := filepath.Join(t.TempDir(), "run")
+	sum, err := Run(context.Background(), cfg, dir, Options{Now: fixed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := readCandidates(t, dir)
+	if len(c) == 0 || uint64(len(c)) != sum.Stats.Candidates {
+		t.Fatalf("%d candidates, stats %d", len(c), sum.Stats.Candidates)
+	}
+	seen := map[string]bool{}
+	for _, x := range c {
+		n, ok := new(big.Int).SetString(x.Number, 10)
+		if !ok || n.Bit(0) != 1 || x.Budget != 3 || x.GenomeHash == "" || seen[x.Number] {
+			t.Fatalf("candidate %+v", x)
+		}
+		seen[x.Number] = true
+		m, _ := collatz.Analyze(n, collatz.Standard, 3)
+		if m.Descended {
+			t.Fatalf("%s descends within the budget", x.Number)
+		}
 	}
 }

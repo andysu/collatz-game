@@ -115,6 +115,8 @@ func TestConfigValidate(t *testing.T) {
 		"genome memory": mod(func(c *Config) { c.Width, c.Height, c.Genome.MaxLen = 4096, 4096, 256 }),
 		"bits memory":   mod(func(c *Config) { c.VM.MaxBits, c.VM.MemSize = 1<<20, 1024 }),
 		"vm costs":      mod(func(c *Config) { c.Costs.PerWord = 1<<20 + 1 }),
+		"seen zero":     mod(func(c *Config) { c.SeenCapacity = 0 }),
+		"seen huge":     mod(func(c *Config) { c.SeenCapacity = 1<<22 + 1 }),
 	} {
 		if err := c.Validate(); !errors.Is(err, ErrInvalidConfig) && !errors.Is(err, genome.ErrInvalidConfig) {
 			t.Errorf("%s: error = %v", name, err)
@@ -565,6 +567,12 @@ func TestImmigration(t *testing.T) {
 	if s.Immigrants == 0 || n != s.Immigrants || s.Immigration != int64(n)*cfg.InitialEnergy {
 		t.Fatalf("%d immigrant events, stats %+v", n, s)
 	}
+	for _, o := range a.Organisms() {
+		// Founders at tick 0 get IDs 1..InitialPopulation.
+		if want := o.Generation == 0 && o.ID > uint64(cfg.InitialPopulation); o.Immigrant != want {
+			t.Fatalf("organism %d (generation %d): immigrant %v", o.ID, o.Generation, o.Immigrant)
+		}
+	}
 
 	// MinPopulation 0 disables immigration: the population dies out.
 	cfg.MinPopulation = 0
@@ -628,7 +636,7 @@ func replayLog(t *testing.T, w *World, events []Event) {
 	s := w.Stats()
 	type info struct{ founder, generation uint64 }
 	living := map[uint64]info{}
-	records := 0
+	records, candidates := 0, 0
 	for _, e := range events {
 		switch e.Kind {
 		case EventFound, EventImmigrate:
@@ -652,14 +660,105 @@ func replayLog(t *testing.T, w *World, events []Event) {
 				t.Fatalf("record by unknown organism: %+v", e)
 			}
 			records++
+		case EventCandidate:
+			if _, ok := living[e.Organism]; !ok || e.Number == "" {
+				t.Fatalf("candidate by unknown organism or without number: %+v", e)
+			}
+			candidates++
 		}
 	}
-	if len(living) != s.Population || uint64(records) != s.Records {
-		t.Fatalf("replay: %d living vs %d, %d records vs %d", len(living), s.Population, records, s.Records)
+	if len(living) != s.Population || uint64(records) != s.Records || uint64(candidates) != s.Candidates {
+		t.Fatalf("replay: %d living vs %d, %d records vs %d, %d candidates vs %d",
+			len(living), s.Population, records, s.Records, candidates, s.Candidates)
 	}
 	for _, o := range w.Organisms() {
 		if inf, ok := living[o.ID]; !ok || inf.founder != o.Founder || inf.generation != o.Generation {
 			t.Fatalf("organism %d not matched by the event log", o.ID)
 		}
 	}
+}
+
+func TestSeenSet(t *testing.T) {
+	s := newSeenSet(3)
+	add := func(n int64) bool { return s.add(big.NewInt(n)) }
+	for _, n := range []int64{1, 3, 5} {
+		if !add(n) {
+			t.Fatalf("%d not new", n)
+		}
+	}
+	if add(3) || len(s.keys) != 3 {
+		t.Fatal("3 counted twice")
+	}
+	// Full: 7 replaces the oldest (1), then 1 replaces 3.
+	if !add(7) || !add(1) || add(5) || add(7) || !add(3) {
+		t.Fatal("eviction order is not oldest first")
+	}
+	if len(s.keys) != 3 || len(s.ring) != 3 {
+		t.Fatalf("size %d/%d", len(s.keys), len(s.ring))
+	}
+	a, b := newSeenSet(2), newSeenSet(2)
+	for _, n := range []int64{9, 11, 13} {
+		a.add(big.NewInt(n))
+		b.add(big.NewInt(n))
+	}
+	c := newSeenSet(2)
+	for _, n := range []int64{11, 9, 13} {
+		c.add(big.NewInt(n))
+	}
+	if a.digest != b.digest || a.digest == c.digest {
+		t.Fatal("digest must follow the insertion order")
+	}
+}
+
+func TestSubmissionCounters(t *testing.T) {
+	cfg := smallConfig()
+	cfg.InitialPopulation = 2
+	w, _, _ := emptyWorld(t, cfg)
+	// a submits 27 and 31 every tick, b submits 27 and an even number.
+	a := place(w, []vm.Instr{{Op: vm.SET, A: 1, Imm: 27}, {Op: vm.SUBMIT, A: 1},
+		{Op: vm.SET, A: 1, Imm: 31}, {Op: vm.SUBMIT, A: 1}, {Op: vm.HALT}}, 50_000, 1, 1)
+	b := place(w, []vm.Instr{{Op: vm.SET, A: 1, Imm: 27}, {Op: vm.SUBMIT, A: 1},
+		{Op: vm.SET, A: 1, Imm: 1000}, {Op: vm.SUBMIT, A: 1}, {Op: vm.HALT}}, 50_000, 5, 5)
+	for i := 0; i < 3; i++ {
+		if err := w.Step(); err != nil {
+			t.Fatal(err)
+		}
+		checkInvariants(t, w)
+	}
+	s := w.Stats()
+	if s.Submissions != 12 || s.NewNumbers != 2 || s.Candidates != 0 || s.MaxSubmitBits != 5 {
+		t.Fatalf("%+v", s)
+	}
+	if s.LastRecordTick != 1 { // 27 and 31 fill their niches at tick 1
+		t.Fatalf("last record tick %d", s.LastRecordTick)
+	}
+	if a.Submitted != 6 || b.Submitted != 6 || a.Immigrant || b.Immigrant {
+		t.Fatalf("submitted %d %d", a.Submitted, b.Submitted)
+	}
+}
+
+func TestCandidates(t *testing.T) {
+	cfg := smallConfig()
+	cfg.InitialPopulation = 1
+	evc := evaluator.DefaultConfig
+	evc.Budget = 50 // first_descent_time(27) = 96, (7) = 11
+	w, sink, _ := emptyWorldWith(t, cfg, evc)
+	place(w, []vm.Instr{{Op: vm.SET, A: 1, Imm: 27}, {Op: vm.SUBMIT, A: 1},
+		{Op: vm.SET, A: 1, Imm: 7}, {Op: vm.SUBMIT, A: 1}, {Op: vm.HALT}}, 50_000, 2, 2)
+	for i := 0; i < 3; i++ {
+		if err := w.Step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []Event
+	for _, e := range sink.events {
+		if e.Kind == EventCandidate {
+			got = append(got, e)
+		}
+	}
+	// Only the first submission of 27 is reported; 7 descends.
+	if len(got) != 1 || got[0].Number != "27" || got[0].Tick != 1 || w.Stats().Candidates != 1 {
+		t.Fatalf("candidates %+v, stats %+v", got, w.Stats())
+	}
+	replayLog(t, w, sink.events)
 }

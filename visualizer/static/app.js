@@ -217,6 +217,10 @@ function renderRecords(records) {
 
 const deathCause = { energy: "енергія", age: "вік" };
 
+function shortNumber(s) {
+  return s.length > 24 ? `${s.slice(0, 10)}…${s.slice(-6)} (${s.length} цифр)` : s;
+}
+
 function eventText(e) {
   const o = `o${e.organism}`;
   switch (e.kind) {
@@ -225,6 +229,7 @@ function eventText(e) {
     case "birth": return ["народження", `${o} від o${e.parent}, покоління ${e.generation}, мутацій ${(e.mutations || []).length}`];
     case "death": return ["загибель", `${o}, причина: ${deathCause[e.cause] || e.cause}, вік ${fmt.format(e.age || 0)}`];
     case "record": return ["рекорд", `${o}: ${e.record.metric} = ${e.record.value}`];
+    case "candidate": return ["кандидат", `${o}: ${shortNumber(e.number)} не спустилося нижче себе за бюджет кроків`];
     default: return [e.kind, o];
   }
 }

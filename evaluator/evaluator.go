@@ -91,6 +91,10 @@ type Outcome struct {
 	Cost    uint64          // energy charged
 	Reward  uint64          // energy paid for new records
 	Records []ledger.Record // ledger records written for this submission
+	// Undescended reports an odd n > 1 whose standard trajectory did not go
+	// below n within the budget: a candidate for a recheck with a larger
+	// budget (a non-descending trajectory would refute the conjecture).
+	Undescended bool
 }
 
 // Evaluator keeps the niche records. It is not safe for concurrent use.
@@ -213,6 +217,7 @@ func (e *Evaluator) Evaluate(s Submission) (Outcome, error) {
 	if err != nil {
 		return out, err
 	}
+	out.Undescended = !std.Descended && n.Cmp(big.NewInt(1)) > 0
 	steps := std.Steps
 	peak := std.PeakValue
 	var cands []candidate

@@ -7,6 +7,8 @@
 //	config.json      effective configuration (defaults plus the file)
 //	ledger.jsonl     discovery ledger, with its head anchor ledger.jsonl.head
 //	events.jsonl     population event log
+//	metrics.jsonl    state of the process at tick 0, every metrics_every ticks and at the stop
+//	candidates.jsonl new numbers that did not descend within the evaluator budget
 //	summary.json     final counters
 package runner
 
@@ -35,18 +37,22 @@ const MaxTicks = 1 << 40
 // Config is the full run configuration. Every parameter has a default in
 // DefaultConfig; a configuration file only needs the values it changes.
 type Config struct {
-	Ticks     uint64           `json:"ticks"`
-	World     ecosystem.Config `json:"world"`
-	Evaluator evaluator.Config `json:"evaluator"`
+	Ticks        uint64           `json:"ticks"`
+	MetricsEvery uint64           `json:"metrics_every"` // ticks between metrics lines; 0 writes only tick 0 and the stop
+	World        ecosystem.Config `json:"world"`
+	Evaluator    evaluator.Config `json:"evaluator"`
 }
 
 // DefaultConfig is the configuration used when a file does not set a value.
-var DefaultConfig = Config{Ticks: 1_000, World: ecosystem.DefaultConfig, Evaluator: evaluator.DefaultConfig}
+var DefaultConfig = Config{Ticks: 1_000, MetricsEvery: 100, World: ecosystem.DefaultConfig, Evaluator: evaluator.DefaultConfig}
 
 // Validate checks the configuration.
 func (c Config) Validate() error {
 	if c.Ticks < 1 || c.Ticks > MaxTicks {
 		return fmt.Errorf("%w: ticks must be in [1, 2^40]", ErrInvalidConfig)
+	}
+	if c.MetricsEvery > MaxTicks {
+		return fmt.Errorf("%w: metrics_every must be at most 2^40", ErrInvalidConfig)
 	}
 	if err := c.World.Validate(); err != nil {
 		return fmt.Errorf("%w: world: %w", ErrInvalidConfig, err)
@@ -142,27 +148,36 @@ func Run(ctx context.Context, cfg Config, dir string, opt Options) (Summary, err
 		return sum, fmt.Errorf("runner: %w", err)
 	}
 	defer lf.Close()
-	ef, err := os.Create(filepath.Join(dir, "events.jsonl"))
+	var outs outputs
+	defer outs.close()
+	events, err := outs.create(dir, "events.jsonl")
 	if err != nil {
-		return sum, fmt.Errorf("runner: %w", err)
+		return sum, err
 	}
-	defer ef.Close()
-	events := bufio.NewWriter(ef)
+	metricsOut, err := outs.create(dir, "metrics.jsonl")
+	if err != nil {
+		return sum, err
+	}
+	candidatesOut, err := outs.create(dir, "candidates.jsonl")
+	if err != nil {
+		return sum, err
+	}
+	metrics := &metricsLog{enc: json.NewEncoder(metricsOut)}
 
 	ev, err := evaluator.New(cfg.Evaluator, lf, now, prior)
 	if err != nil {
 		return sum, err
 	}
-	var sink ecosystem.EventSink = ecosystem.NewJSONLSink(events)
-	if opt.Observer != nil {
-		sink = tee{sink, opt.Observer}
-	}
+	sink := tee{ecosystem.NewJSONLSink(events), candidateLog{json.NewEncoder(candidatesOut), cfg.Evaluator.Budget}, opt.Observer}
 	w, err := ecosystem.New(cfg.World, ev, sink)
 	if err != nil {
 		return sum, err
 	}
 	if opt.Observer != nil {
 		opt.Observer.Observe(w, ev.Niches(), "")
+	}
+	if err := metrics.write(w, ev.Niches()); err != nil {
+		return sum, fmt.Errorf("runner: metrics: %w", err)
 	}
 
 	sum.Stopped = StopTicks
@@ -181,6 +196,14 @@ func Run(ctx context.Context, cfg Config, dir string, opt Options) (Summary, err
 			opt.Observer.Observe(w, ev.Niches(), "")
 		}
 		s := w.Stats()
+		if cfg.MetricsEvery > 0 && s.Tick%cfg.MetricsEvery == 0 {
+			if runErr = metrics.write(w, ev.Niches()); runErr != nil {
+				runErr = fmt.Errorf("runner: metrics: %w", runErr)
+				sum.Stopped = StopError
+				sum.Error = runErr.Error()
+				break
+			}
+		}
 		if opt.Progress != nil && opt.Every > 0 && s.Tick%opt.Every == 0 {
 			fmt.Fprintf(opt.Progress, "tick %d population %d births %d deaths %d immigrants %d records %d\n",
 				s.Tick, s.Population, s.Births, s.Deaths, s.Immigrants, s.Records)
@@ -200,20 +223,16 @@ func Run(ctx context.Context, cfg Config, dir string, opt Options) (Summary, err
 		opt.Observer.Observe(w, ev.Niches(), sum.Stopped)
 	}
 
+	if err := metrics.write(w, ev.Niches()); err != nil && runErr == nil {
+		runErr = fmt.Errorf("runner: metrics: %w", err)
+	}
 	sum.Stats = w.Stats()
 	sum.Niches = ev.Niches()
-	families := map[uint64]bool{}
-	for _, o := range w.Organisms() {
-		families[o.Founder] = true
-		sum.MaxGeneration = max(sum.MaxGeneration, o.Generation)
-	}
-	sum.Families = len(families)
+	c := countAlive(w)
+	sum.Families, sum.MaxGeneration = c.families, c.maxGeneration
 
-	if err := events.Flush(); err != nil && runErr == nil {
-		runErr = fmt.Errorf("runner: events: %w", err)
-	}
-	if err := ef.Close(); err != nil && runErr == nil {
-		runErr = fmt.Errorf("runner: events: %w", err)
+	if err := outs.close(); err != nil && runErr == nil {
+		runErr = err
 	}
 	if err := writeJSON(filepath.Join(dir, "summary.json"), sum); err != nil && runErr == nil {
 		runErr = err
@@ -221,16 +240,56 @@ func Run(ctx context.Context, cfg Config, dir string, opt Options) (Summary, err
 	return sum, runErr
 }
 
-// tee sends events to the event log first and then to the observer. An
-// observer error is ignored: watching must not stop the run.
-type tee struct{ log, obs ecosystem.EventSink }
+// tee sends events to the event log, the candidate list and then the
+// observer (if any). An observer error is ignored: watching must not stop
+// the run.
+type tee struct {
+	log, candidates ecosystem.EventSink
+	obs             Observer
+}
 
 func (t tee) Emit(e ecosystem.Event) error {
 	if err := t.log.Emit(e); err != nil {
 		return err
 	}
-	t.obs.Emit(e)
+	if err := t.candidates.Emit(e); err != nil {
+		return err
+	}
+	if t.obs != nil {
+		t.obs.Emit(e)
+	}
 	return nil
+}
+
+// outputs are the buffered JSON Lines files of a run.
+type outputs struct {
+	files []*os.File
+	bufs  []*bufio.Writer
+}
+
+func (o *outputs) create(dir, name string) (*bufio.Writer, error) {
+	f, err := os.Create(filepath.Join(dir, name))
+	if err != nil {
+		return nil, fmt.Errorf("runner: %w", err)
+	}
+	b := bufio.NewWriter(f)
+	o.files, o.bufs = append(o.files, f), append(o.bufs, b)
+	return b, nil
+}
+
+// close flushes and closes all files once and returns the first error.
+func (o *outputs) close() error {
+	var first error
+	for i, f := range o.files {
+		if err := o.bufs[i].Flush(); err != nil && first == nil {
+			first = fmt.Errorf("runner: %s: %w", filepath.Base(f.Name()), err)
+		}
+		if err := f.Close(); err != nil && first == nil {
+			first = fmt.Errorf("runner: %s: %w", filepath.Base(f.Name()), err)
+		}
+	}
+	o.files, o.bufs = nil, nil
+	return first
 }
 
 func writeJSON(path string, v any) error {

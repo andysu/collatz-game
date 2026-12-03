@@ -8,7 +8,7 @@
 
 ### Стан
 
-Реалізовано фазу 0: математичне ядро та журнал відкриттів. Фаза 1 (перший живий світ) у роботі: готові віртуальна машина організмів, геноми з мутаціями, довірений оцінювач, екосистема, запуск без інтерфейсу (`cmd/cal`) і веб-спостерігач. Концепція, математичні визначення та архітектурні вимоги описані в [HANDOFF.md](HANDOFF.md), план робіт — у [TODO.md](TODO.md).
+Реалізовано фазу 0 (математичне ядро та журнал відкриттів) і фазу 1 (перший живий світ: віртуальна машина організмів, геноми з мутаціями, довірений оцінювач, екосистема, запуск без інтерфейсу `cmd/cal` і веб-спостерігач). Фаза 2 (еволюція та вимір прогресу) у роботі: готовий ряд метрик стану процесу й список кандидатів. Концепція, математичні визначення та архітектурні вимоги описані в [HANDOFF.md](HANDOFF.md), план робіт — у [TODO.md](TODO.md).
 
 ### Вимоги
 
@@ -100,7 +100,7 @@ go test ./...
 Довірений оцінювач (HANDOFF.md, розд. 7, 9): вимірює числа, подані організмами, нараховує вартість, веде рекорди по нішах і записує нові рекорди в журнал.
 
 - `New(cfg, sink, now, prior)` — `sink` приймає записи (`*ledger.File` або `*ledger.Writer`), `prior` — наявні записи журналу, з яких відновлюються найкращі значення.
-- `Evaluate(submission)` повертає `Outcome{Cost, Reward, Records}`. Вартість списується завжди; при помилці `Outcome` теж треба застосувати — `Reward` і `Records` відповідають рівно тим записам, що дійшли до журналу.
+- `Evaluate(submission)` повертає `Outcome{Cost, Reward, Records, Undescended}`. `Undescended` позначає непарне `n > 1`, стандартна траєкторія якого не опустилася нижче `n` за бюджет кроків, — кандидата на повторну перевірку з більшим бюджетом (не контрприклад). Вартість списується завжди; при помилці `Outcome` теж треба застосувати — `Reward` і `Records` відповідають рівно тим записам, що дійшли до журналу.
 - Оцінюються лише непарні числа (для парного `n` перший спуск завжди 1, решта метрик зводиться до непарної частини); парне чи недодатне подання коштує `CostBase`.
 - Метрики: `first_descent_time`, `odd_first_descent_time`, `total_stopping_time`, `peak_ratio`. Рекорд — лише коли значення остаточне (спуск відбувся / траєкторія дійшла до 1) і строго кращий за поточний у ніші «метрика + бітова довжина / `BucketBits`». Значення 0 кроків і `peak_ratio ≤ 1` не нагороджуються.
 - Вартість: `CostBase + CostPerWordStep × (кроки стандартної + прискореної траєкторії) × слова піку`. Нагорода: `RecordReward` за рекорд. Кожен рекорд перед записом перевіряється через `ledger.Reproduce`.
@@ -122,7 +122,8 @@ go test ./...
 - Іммігранти: якщо наприкінці тіку популяція менша за `MinPopulation`, у випадкові вільні клітинки додаються нові випадкові засновники з `InitialEnergy` (0 вимикає).
 - Енергія не стає від'ємною, а баланс точний: енергія живих = початкова + іммігранти + нагороди − витрати − енергія загиблих.
 - Однакові конфігурація, seed і стан оцінювача дають однакову послідовність станів; `StateHash` — SHA-256 стану світу без рекордів оцінювача (вони відновлюються з журналу відкриттів).
-- Журнал подій JSON Lines (`NewJSONLSink`), окремий від журналу відкриттів: `found`, `immigrate`, `birth` (зі списком мутацій), `death` (причина `energy` або `age`), `record` (посилання на запис журналу відкриттів). Кожен родовід веде до засновника або іммігранта.
+- Журнал подій JSON Lines (`NewJSONLSink`), окремий від журналу відкриттів: `found`, `immigrate`, `birth` (зі списком мутацій), `death` (причина `energy` або `age`), `record` (посилання на запис журналу відкриттів), `candidate` (нове число, що не спустилося за бюджет оцінювача; поле `number`). Кожен родовід веде до засновника або іммігранта.
+- Лічильники стану процесу в `Stats`: подання (`submissions`), нові непарні числа (`new_numbers`), кандидати (`candidates`), найбільша бітова довжина поданого непарного числа, тік останнього рекорду. «Нове» — не серед `seen_capacity` останніх різних поданих чисел. Найстаріші забуваються, тож число, подане знову після витіснення, рахується новим (і кандидат може повторитися). Зберігаються 64-бітні хеші: нове число помилково вважається баченим з імовірністю порядку N·k/2^64 за запуск (k — ємність, N — кількість нових чисел; ≈6·10^-5 для k = 2^20, N = 2^30). В організмі — кількість його подань (`Submitted`) і позначка іммігранта (`Immigrant`).
 
 | Параметр | За замовчуванням |
 |---|---|
@@ -134,6 +135,7 @@ go test ./...
 | `upkeep` | 50 за тік |
 | `reproduce_threshold` | 100 000 |
 | `max_age` | 1 000 тіків |
+| `seen_capacity` | 1 048 576 чисел (не більше 2^22) |
 | `vm` | паливо 10 000, кроки 10 000, 4 096 біт, 4 подання, 8 комірок пам'яті |
 
 Запуски на 5000 тіків (значення за замовчуванням і ще 9 наборів нагород, порогів, утримання, віку й ширини ніш): популяція тримається на 64 переважно завдяки іммігрантам, нащадки є лише на початку (до кінця запуску живих нащадків не лишається), нові рекорди припиняються приблизно до 1000-го тіку. Зміна чисел цього не виправляє — потрібна інша модель нагород.
@@ -146,10 +148,12 @@ go run ./cmd/cal -ticks 5000
 
 - `-config файл.json` — конфігурація; у файлі досить указати лише змінені значення, решта береться за замовчуванням. Невідомі поля, зайві дані й некоректні значення відхиляються. `-print-config` виводить повну конфігурацію (зручно як шаблон).
 - `-serve 127.0.0.1:порт` вмикає веб-спостерігач (див. нижче). `-ticks N`, `-seed S` перекривають значення з конфігурації; `-every N` — рядок прогресу кожні N тіків (0 — без прогресу); `-runs тека` — куди писати результати (за замовчуванням `runs`).
-- Результати: `runs/<seed>-<UTC-час>/` (при збігу назви — суфікс `-2`, `-3`, …): `config.json` (фактична конфігурація), `ledger.jsonl` і `ledger.jsonl.head` (журнал відкриттів з якорем), `events.jsonl` (журнал подій), `summary.json` (підсумок: причина зупинки, лічильники, родини, найбільше покоління, ніші). Тека `runs/` не потрапляє в Git.
+- Результати: `runs/<seed>-<UTC-час>/` (при збігу назви — суфікс `-2`, `-3`, …): `config.json` (фактична конфігурація), `ledger.jsonl` і `ledger.jsonl.head` (журнал відкриттів з якорем), `events.jsonl` (журнал подій), `metrics.jsonl` (стан процесу), `candidates.jsonl` (кандидати), `summary.json` (підсумок: причина зупинки, лічильники, родини, найбільше покоління, ніші). Тека `runs/` не потрапляє в Git.
+- `metrics.jsonl` — рядок на тіку 0, кожні `metrics_every` тіків (за замовчуванням 100; 0 — лише тік 0 і зупинка) і при зупинці: популяція, родини, найбільше покоління, живі засновники, іммігранти й організми, що подавали числа, енергія, рекорди, ніші, кандидати, найбільша бітова довжина, тіків від останнього рекорду; у `window` — що сталося з попереднього рядка (народження, загибелі, іммігранти, подання, нові числа, кандидати, рекорди, нагороди, витрати, енергія іммігрантів і загиблих; зміна `alive_energy` між рядками дорівнює `immigration + rewards − costs − dissipated`). Ряд показує перебіг запуску й тоді, коли рекордів немає.
+- `candidates.jsonl` — нові непарні числа, стандартна траєкторія яких не опустилася нижче початкового числа за бюджет оцінювача: тік, число, бюджет, організм, хеш геному. Це не контрприклади, а числа для повторної перевірки з більшим бюджетом.
 - Зупинка: усі тіки, вимирання популяції або Ctrl+C (після поточного тіку, підсумок записується; другий Ctrl+C завершує процес одразу).
 - Коди виходу: 0 — виконано, 1 — помилка запуску, 2 — некоректні прапорці чи конфігурація, 130 — перервано.
-- Конфігурація має розділи `ticks`, `world` (параметри `ecosystem`, зокрема `vm`, `vm_costs`, `genome`) і `evaluator`. Окрім окремих меж, обмежено пам'ять повного поля: `width×height×max_len ≤ 2^25`, `width×height×mem_size ≤ 2^22`, `width×height×mem_size×max_bits ≤ 2^33`.
+- Конфігурація має розділи `ticks`, `metrics_every`, `world` (параметри `ecosystem`, зокрема `vm`, `vm_costs`, `genome`) і `evaluator`. Окрім окремих меж, обмежено пам'ять повного поля: `width×height×max_len ≤ 2^25`, `width×height×mem_size ≤ 2^22`, `width×height×mem_size×max_bits ≤ 2^33`.
 
 ### Веб-спостерігач (пакет `visualizer`)
 
@@ -189,7 +193,7 @@ A closed digital environment in which a population of program organisms evolves 
 
 ### Status
 
-Phase 0 is implemented: the mathematical core and the discovery ledger. Phase 1 (the first living world) is in progress: the organism virtual machine, genomes with mutations, the trusted evaluator, the ecosystem, the headless runner (`cmd/cal`) and the web observer are done. The concept, mathematical definitions and architecture requirements are in [HANDOFF.md](HANDOFF.md) (Ukrainian); the work plan is in [TODO.md](TODO.md) (Ukrainian).
+Phase 0 (mathematical core and discovery ledger) and phase 1 (first living world: organism virtual machine, genomes with mutations, trusted evaluator, ecosystem, headless runner `cmd/cal` and web observer) are done. Phase 2 (evolution and progress measurement) is in progress: the process metrics series and the candidate list are ready. The concept, mathematical definitions and architecture requirements are in [HANDOFF.md](HANDOFF.md) (Ukrainian); the work plan is in [TODO.md](TODO.md) (Ukrainian).
 
 ### Requirements
 
@@ -281,7 +285,7 @@ Mutation kinds: `point` (opcode), `operand` (register), `constant` (step ±1..8 
 Trusted evaluator (HANDOFF.md, sections 7, 9): measures numbers submitted by organisms, charges the cost, keeps per-niche records and writes new records to the ledger.
 
 - `New(cfg, sink, now, prior)` — `sink` receives records (`*ledger.File` or `*ledger.Writer`), `prior` are the existing ledger records from which the best values are rebuilt.
-- `Evaluate(submission)` returns `Outcome{Cost, Reward, Records}`. The cost is always charged; on error the `Outcome` must still be applied — `Reward` and `Records` match exactly the records that reached the ledger.
+- `Evaluate(submission)` returns `Outcome{Cost, Reward, Records, Undescended}`. `Undescended` marks an odd `n > 1` whose standard trajectory did not go below `n` within the step budget — a candidate for a recheck with a larger budget (not a counterexample). The cost is always charged; on error the `Outcome` must still be applied — `Reward` and `Records` match exactly the records that reached the ledger.
 - Only odd numbers are measured (for even `n` the first descent is always 1 and the other metrics reduce to the odd part); an even or non-positive submission costs `CostBase`.
 - Metrics: `first_descent_time`, `odd_first_descent_time`, `total_stopping_time`, `peak_ratio`. A record is set only when the value is final (the descent happened / the trajectory reached 1) and strictly better than the current one in the niche "metric + bit length / `BucketBits`". Zero-step values and `peak_ratio ≤ 1` are not rewarded.
 - Cost: `CostBase + CostPerWordStep × (standard + accelerated steps) × peak words`. Reward: `RecordReward` per record. Every record is checked with `ledger.Reproduce` before it is written.
@@ -303,7 +307,8 @@ The CAL world (HANDOFF.md, sections 4, 5, 7): a toroidal field where every cell 
 - Immigrants: when the population at the end of a tick is below `MinPopulation`, new random founders with `InitialEnergy` are placed on random free cells (0 disables this).
 - Energy never goes negative and the balance is exact: alive energy = initial + immigrants + rewards − costs − energy of the dead.
 - The same configuration, seed and evaluator state give the same sequence of states; `StateHash` is a SHA-256 of the world state without the evaluator records (they are rebuilt from the discovery ledger).
-- JSON Lines event log (`NewJSONLSink`), separate from the discovery ledger: `found`, `immigrate`, `birth` (with the list of mutations), `death` (cause `energy` or `age`), `record` (reference to the discovery ledger record). Every lineage leads to a founder or an immigrant.
+- JSON Lines event log (`NewJSONLSink`), separate from the discovery ledger: `found`, `immigrate`, `birth` (with the list of mutations), `death` (cause `energy` or `age`), `record` (reference to the discovery ledger record), `candidate` (a new number that did not descend within the evaluator budget; field `number`). Every lineage leads to a founder or an immigrant.
+- Process counters in `Stats`: submissions (`submissions`), new odd numbers (`new_numbers`), candidates (`candidates`), the largest bit length of a submitted odd number, the tick of the last record. "New" means not among the `seen_capacity` most recent distinct submitted numbers. The oldest are forgotten, so a number submitted again after eviction counts as new (and a candidate may repeat). 64-bit hashes are stored: a new number is wrongly taken as seen with probability of order N·k/2^64 per run (k — capacity, N — number of new numbers; ≈6·10^-5 for k = 2^20, N = 2^30). Each organism has its submission count (`Submitted`) and an immigrant flag (`Immigrant`).
 
 | Parameter | Default |
 |---|---|
@@ -315,6 +320,7 @@ The CAL world (HANDOFF.md, sections 4, 5, 7): a toroidal field where every cell 
 | `upkeep` | 50 per tick |
 | `reproduce_threshold` | 100,000 |
 | `max_age` | 1,000 ticks |
+| `seen_capacity` | 1,048,576 numbers (at most 2^22) |
 | `vm` | fuel 10,000, steps 10,000, 4,096 bits, 4 submissions, 8 memory cells |
 
 Runs of 5000 ticks (the defaults and 9 more sets of rewards, thresholds, upkeep, age and niche width): the population stays at 64, mostly through immigrants, descendants appear only early on (none are alive at the end), and new records stop by about tick 1000. Changing the numbers does not fix this; a different reward model is needed.
@@ -327,10 +333,12 @@ go run ./cmd/cal -ticks 5000
 
 - `-config file.json` — configuration; the file only needs the values it changes, the rest are defaults. Unknown fields, trailing data and invalid values are rejected. `-print-config` prints the full configuration (useful as a template).
 - `-serve 127.0.0.1:port` enables the web observer (see below). `-ticks N` and `-seed S` override the configuration; `-every N` prints a progress line every N ticks (0 — none); `-runs dir` sets where results go (default `runs`).
-- Results: `runs/<seed>-<UTC time>/` (with a suffix `-2`, `-3`, … if the name exists): `config.json` (effective configuration), `ledger.jsonl` and `ledger.jsonl.head` (discovery ledger with its anchor), `events.jsonl` (event log), `summary.json` (summary: stop reason, counters, families, highest generation, niches). The `runs/` directory is not tracked by Git.
+- Results: `runs/<seed>-<UTC time>/` (with a suffix `-2`, `-3`, … if the name exists): `config.json` (effective configuration), `ledger.jsonl` and `ledger.jsonl.head` (discovery ledger with its anchor), `events.jsonl` (event log), `metrics.jsonl` (process state), `candidates.jsonl` (candidates), `summary.json` (summary: stop reason, counters, families, highest generation, niches). The `runs/` directory is not tracked by Git.
+- `metrics.jsonl` — a line at tick 0, every `metrics_every` ticks (default 100; 0 — only tick 0 and the stop) and at the stop: population, families, highest generation, living founders, immigrants and organisms that have submitted numbers, energy, records, niches, candidates, largest bit length, ticks since the last record; `window` holds what happened since the previous line (births, deaths, immigrants, submissions, new numbers, candidates, records, rewards, costs, energy of immigrants and of the dead; the change of `alive_energy` between lines equals `immigration + rewards − costs − dissipated`). The series shows the course of a run also when there are no records.
+- `candidates.jsonl` — new odd numbers whose standard trajectory did not go below the starting number within the evaluator budget: tick, number, budget, organism, genome hash. These are not counterexamples but numbers for a recheck with a larger budget.
 - Stopping: all ticks done, the population died out, or Ctrl+C (after the current tick, the summary is written; a second Ctrl+C terminates at once).
 - Exit codes: 0 — done, 1 — run failed, 2 — bad flags or configuration, 130 — interrupted.
-- The configuration has the sections `ticks`, `world` (`ecosystem` parameters, including `vm`, `vm_costs`, `genome`) and `evaluator`. Besides the individual limits, the memory of a full field is bounded: `width×height×max_len ≤ 2^25`, `width×height×mem_size ≤ 2^22`, `width×height×mem_size×max_bits ≤ 2^33`.
+- The configuration has the sections `ticks`, `metrics_every`, `world` (`ecosystem` parameters, including `vm`, `vm_costs`, `genome`) and `evaluator`. Besides the individual limits, the memory of a full field is bounded: `width×height×max_len ≤ 2^25`, `width×height×mem_size ≤ 2^22`, `width×height×mem_size×max_bits ≤ 2^33`.
 
 ### Web observer (package `visualizer`)
 

@@ -57,6 +57,7 @@ type Config struct {
 	ReproduceThreshold int64  `json:"reproduce_threshold"` // energy needed to split
 	MaxAge             uint64 `json:"max_age"`             // ticks lived before death
 	Seed               uint64 `json:"seed"`
+	SeenCapacity       int    `json:"seen_capacity"` // distinct recent numbers remembered to tell new submissions
 
 	VM     vm.Limits     `json:"vm"`
 	Costs  vm.Costs      `json:"vm_costs"`
@@ -75,6 +76,7 @@ var DefaultConfig = Config{
 	ReproduceThreshold: 100_000,
 	MaxAge:             1_000,
 	Seed:               1,
+	SeenCapacity:       1 << 20,
 	VM:                 vm.Limits{Fuel: 10_000, MaxSteps: 10_000, MaxBits: 4_096, MaxSubmits: 4, MemSize: 8},
 	Costs:              vm.DefaultCosts,
 	Genome:             genome.DefaultConfig,
@@ -116,6 +118,8 @@ func (c Config) Validate() error {
 		return bad("initial_energy * initial_population and reproduce_threshold must be at most 2^40")
 	case c.MaxAge < 1:
 		return bad("max_age must be positive")
+	case c.SeenCapacity < 1 || c.SeenCapacity > 1<<22:
+		return bad("seen_capacity must be in [1, 2^22]")
 	case c.VM.Fuel < 1 || c.VM.MaxSteps < 1 || c.VM.MaxBits < 1 || c.VM.MaxSubmits < 0 || c.VM.MemSize < 0:
 		return bad("vm limits must be positive")
 	case c.VM.Fuel > 1<<32 || c.VM.MaxSteps > 1<<32 || c.VM.MaxBits > 1<<20 || c.VM.MaxSubmits > 64 || c.VM.MemSize > 1024:
@@ -139,7 +143,9 @@ type Organism struct {
 	X, Y       int
 	Energy     int64
 	Seed       uint64
-	Records    int // records set by this organism
+	Records    int    // records set by this organism
+	Submitted  uint64 // submissions evaluated for this organism
+	Immigrant  bool   // founder added by immigration, not at tick 0
 	Genome     genome.Genome
 	GenomeHash string
 	State      *vm.State
@@ -162,6 +168,12 @@ type Stats struct {
 	Costs         int64  `json:"costs"`
 	Dissipated    int64  `json:"dissipated"` // energy held by organisms when they died
 	AliveEnergy   int64  `json:"alive_energy"`
+
+	Submissions    uint64 `json:"submissions"`      // submissions evaluated (charged)
+	NewNumbers     uint64 `json:"new_numbers"`      // odd numbers > 0 not among the remembered ones
+	Candidates     uint64 `json:"candidates"`       // new numbers that did not descend within the evaluator budget
+	MaxSubmitBits  int    `json:"max_submit_bits"`  // largest bit length of an evaluated odd number
+	LastRecordTick uint64 `json:"last_record_tick"` // 0 if no record yet
 }
 
 // World is the simulation state. It is not safe for concurrent use.
@@ -175,6 +187,7 @@ type World struct {
 	alive  []*Organism // sorted by ID
 	nextID uint64
 	stats  Stats
+	seen   *seenSet
 }
 
 // New creates a world with InitialPopulation random founders on distinct
@@ -198,6 +211,7 @@ func New(cfg Config, eval *evaluator.Evaluator, events EventSink) (*World, error
 		rng:    rand.New(pcg),
 		grid:   make([]*Organism, cfg.Width*cfg.Height),
 		nextID: 1,
+		seen:   newSeenSet(cfg.SeenCapacity),
 	}
 	for _, c := range w.rng.Perm(len(w.grid))[:cfg.InitialPopulation] {
 		if err := w.found(c, EventFound); err != nil {
@@ -215,6 +229,7 @@ func (w *World) found(c int, kind string) error {
 	if kind == EventFound {
 		w.stats.InitialEnergy += o.Energy
 	} else {
+		o.Immigrant = true
 		w.stats.Immigrants++
 		w.stats.Immigration += o.Energy
 	}
@@ -344,6 +359,25 @@ func (w *World) live(o *Organism) (string, error) {
 		w.charge(o, int64(out.Cost))
 		o.Energy += int64(out.Reward)
 		w.stats.Rewards += int64(out.Reward)
+		w.stats.Submissions++
+		o.Submitted++
+		if n.Sign() > 0 && n.Bit(0) == 1 {
+			w.stats.MaxSubmitBits = max(w.stats.MaxSubmitBits, n.BitLen())
+			if w.seen.add(n) {
+				w.stats.NewNumbers++
+				if out.Undescended {
+					w.stats.Candidates++
+					if e := w.events.Emit(Event{Tick: w.stats.Tick, Kind: EventCandidate, Organism: o.ID,
+						Parent: o.Parent, Founder: o.Founder, Generation: o.Generation, GenomeHash: o.GenomeHash,
+						X: o.X, Y: o.Y, Energy: o.Energy, Number: n.String()}); e != nil && err == nil {
+						err = e
+					}
+				}
+			}
+		}
+		if len(out.Records) > 0 {
+			w.stats.LastRecordTick = w.stats.Tick
+		}
 		for _, r := range out.Records {
 			o.Records++
 			w.stats.Records++
@@ -485,12 +519,13 @@ func (w *World) StateHash() string {
 	put := func(v uint64) { binary.Write(h, binary.LittleEndian, v) }
 	s := w.Stats()
 	for _, v := range []int64{int64(s.Tick), int64(s.Births), int64(s.Deaths), int64(s.Records), s.Rewards, s.Costs, s.Dissipated, int64(w.nextID),
-		int64(s.Immigrants), s.Immigration} {
+		int64(s.Immigrants), s.Immigration, int64(s.Submissions), int64(s.NewNumbers), int64(s.Candidates),
+		int64(s.MaxSubmitBits), int64(s.LastRecordTick), int64(w.seen.digest), int64(len(w.seen.ring)), int64(w.seen.next)} {
 		put(uint64(v))
 	}
 	for _, o := range w.alive {
 		for _, v := range []uint64{o.ID, o.Parent, o.Founder, o.Generation, o.Born, uint64(o.X), uint64(o.Y),
-			uint64(o.Energy), o.Seed, o.State.Age, uint64(o.Records)} {
+			uint64(o.Energy), o.Seed, o.State.Age, uint64(o.Records), o.Submitted, boolBit(o.Immigrant)} {
 			put(v)
 		}
 		h.Write(o.Genome.Encode())
@@ -499,6 +534,13 @@ func (w *World) StateHash() string {
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func boolBit(b bool) uint64 {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 func signedBytes(x *big.Int) []byte {

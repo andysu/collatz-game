@@ -15,6 +15,7 @@ const (
 	EventBirth     = "birth"     // child born; Mutations lists the applied mutations
 	EventDeath     = "death"     // organism died; Cause says why
 	EventRecord    = "record"    // organism set a niche record (also in the discovery ledger)
+	EventCandidate = "candidate" // new number did not descend within the evaluator budget; Number holds it
 )
 
 // Death causes.
@@ -40,6 +41,7 @@ type Event struct {
 	Cause      string            `json:"cause,omitempty"`
 	Mutations  []genome.Mutation `json:"mutations,omitempty"`
 	Record     *RecordRef        `json:"record,omitempty"`
+	Number     string            `json:"number,omitempty"` // decimal, for EventCandidate
 }
 
 // RecordRef points to a discovery ledger record.
