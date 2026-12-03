@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/andysu/colatz-game/vm"
+	"github.com/andysu/collatz-game/vm"
 )
 
 func rng(seed uint64) *rand.Rand { return rand.New(rand.NewPCG(seed, 11)) }

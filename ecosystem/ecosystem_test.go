@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andysu/colatz-game/evaluator"
-	"github.com/andysu/colatz-game/genome"
-	"github.com/andysu/colatz-game/ledger"
-	"github.com/andysu/colatz-game/vm"
+	"github.com/andysu/collatz-game/evaluator"
+	"github.com/andysu/collatz-game/genome"
+	"github.com/andysu/collatz-game/ledger"
+	"github.com/andysu/collatz-game/vm"
 )
 
 var fixed = func() time.Time { return time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC) }

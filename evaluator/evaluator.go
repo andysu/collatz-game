@@ -15,8 +15,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/andysu/colatz-game/collatz"
-	"github.com/andysu/colatz-game/ledger"
+	"github.com/andysu/collatz-game/collatz"
+	"github.com/andysu/collatz-game/ledger"
 )
 
 // ErrInvalidConfig is returned for inconsistent configuration.

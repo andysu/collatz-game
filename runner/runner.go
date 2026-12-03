@@ -23,9 +23,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/andysu/colatz-game/ecosystem"
-	"github.com/andysu/colatz-game/evaluator"
-	"github.com/andysu/colatz-game/ledger"
+	"github.com/andysu/collatz-game/ecosystem"
+	"github.com/andysu/collatz-game/evaluator"
+	"github.com/andysu/collatz-game/ledger"
 )
 
 // ErrInvalidConfig is returned for a configuration that cannot be used.

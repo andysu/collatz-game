@@ -344,7 +344,7 @@ func TestNoSideChannels(t *testing.T) {
 		"math/big":                              true,
 		"math/bits":                             true,
 		"math/rand/v2":                          true,
-		"github.com/andysu/colatz-game/collatz": true,
+		"github.com/andysu/collatz-game/collatz": true,
 	}
 	files, _ := filepath.Glob("*.go")
 	for _, f := range files {

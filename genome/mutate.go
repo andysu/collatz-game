@@ -4,7 +4,7 @@ import (
 	"math"
 	"math/rand/v2"
 
-	"github.com/andysu/colatz-game/vm"
+	"github.com/andysu/collatz-game/vm"
 )
 
 // Kind names a mutation operator.

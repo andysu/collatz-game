@@ -1,3 +1,3 @@
-module github.com/andysu/colatz-game
+module github.com/andysu/collatz-game
 
 go 1.27.4

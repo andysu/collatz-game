@@ -17,7 +17,7 @@ import (
 	"math/rand/v2"
 	"strings"
 
-	"github.com/andysu/colatz-game/vm"
+	"github.com/andysu/collatz-game/vm"
 )
 
 // FormatVersion is the first byte of an encoded genome.

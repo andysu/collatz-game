@@ -30,8 +30,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/andysu/colatz-game/runner"
-	"github.com/andysu/colatz-game/visualizer"
+	"github.com/andysu/collatz-game/runner"
+	"github.com/andysu/collatz-game/visualizer"
 )
 
 func flagSet(fs *flag.FlagSet, name string) bool {

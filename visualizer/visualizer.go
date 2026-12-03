@@ -31,7 +31,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/andysu/colatz-game/ecosystem"
+	"github.com/andysu/collatz-game/ecosystem"
 )
 
 //go:embed static

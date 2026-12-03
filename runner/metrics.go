@@ -3,7 +3,7 @@ package runner
 import (
 	"encoding/json"
 
-	"github.com/andysu/colatz-game/ecosystem"
+	"github.com/andysu/collatz-game/ecosystem"
 )
 
 // Metrics is one line of metrics.jsonl: the state of the process at a tick

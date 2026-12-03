@@ -26,7 +26,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/andysu/colatz-game/collatz"
+	"github.com/andysu/collatz-game/collatz"
 )
 
 // SchemaVersion is the record format version written by this package.

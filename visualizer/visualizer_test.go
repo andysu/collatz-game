@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andysu/colatz-game/ecosystem"
-	"github.com/andysu/colatz-game/evaluator"
-	"github.com/andysu/colatz-game/ledger"
+	"github.com/andysu/collatz-game/ecosystem"
+	"github.com/andysu/collatz-game/evaluator"
+	"github.com/andysu/collatz-game/ledger"
 )
 
 var fixed = func() time.Time { return time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC) }

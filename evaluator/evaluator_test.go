@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andysu/colatz-game/collatz"
-	"github.com/andysu/colatz-game/ledger"
+	"github.com/andysu/collatz-game/collatz"
+	"github.com/andysu/collatz-game/ledger"
 )
 
 var fixed = func() time.Time { return time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC) }

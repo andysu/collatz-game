@@ -18,7 +18,7 @@ import (
 	"math/bits"
 	"math/rand/v2"
 
-	"github.com/andysu/colatz-game/collatz"
+	"github.com/andysu/collatz-game/collatz"
 )
 
 // NumRegs is the number of registers r0..r15.

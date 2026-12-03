@@ -5,7 +5,7 @@ import (
 	"math/big"
 	"strconv"
 
-	"github.com/andysu/colatz-game/collatz"
+	"github.com/andysu/collatz-game/collatz"
 )
 
 // Reproduce recomputes the record's claim with the collatz core, using the

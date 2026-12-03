@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andysu/colatz-game/runner"
-	"github.com/andysu/colatz-game/visualizer"
+	"github.com/andysu/collatz-game/runner"
+	"github.com/andysu/collatz-game/visualizer"
 )
 
 func call(t *testing.T, args ...string) (int, string, string) {

@@ -25,10 +25,10 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/andysu/colatz-game/evaluator"
-	"github.com/andysu/colatz-game/genome"
-	"github.com/andysu/colatz-game/ledger"
-	"github.com/andysu/colatz-game/vm"
+	"github.com/andysu/collatz-game/evaluator"
+	"github.com/andysu/collatz-game/genome"
+	"github.com/andysu/collatz-game/ledger"
+	"github.com/andysu/collatz-game/vm"
 )
 
 // ErrInvalidConfig is returned for inconsistent configuration.

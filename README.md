@@ -185,7 +185,7 @@ go run ./cmd/cal -serve 127.0.0.1:8080 -ticks 5000
 | `docs/vm.md` | Інструкції, вартість і ліміти VM |
 | `HANDOFF.md` | Концепція, математичні визначення, архітектура та план фаз |
 | `TODO.md` | Пункти роботи та їхня історія |
-| `go.mod` | Go-модуль `github.com/andysu/colatz-game` |
+| `go.mod` | Go-модуль `github.com/andysu/collatz-game` |
 
 ## English
 
@@ -370,4 +370,4 @@ The page `http://127.0.0.1:8080/` shows the world while it runs; after the run i
 | `docs/vm.md` | VM instructions, costs and limits |
 | `HANDOFF.md` | Concept, mathematical definitions, architecture and phase plan |
 | `TODO.md` | Work items and their history |
-| `go.mod` | Go module `github.com/andysu/colatz-game` |
+| `go.mod` | Go module `github.com/andysu/collatz-game` |
