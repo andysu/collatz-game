@@ -8,7 +8,7 @@
 
 ### Стан
 
-Реалізовано фазу 0: математичне ядро та журнал відкриттів. Середовище організмів ще не реалізоване. Концепція, математичні визначення та архітектурні вимоги описані в [HANDOFF.md](HANDOFF.md), план робіт — у [TODO.md](TODO.md).
+Реалізовано фазу 0: математичне ядро та журнал відкриттів. Фаза 1 (перший живий світ) у роботі: готова віртуальна машина організмів; геноми, оцінювач, екосистема й веб-спостерігач ще не реалізовані. Концепція, математичні визначення та архітектурні вимоги описані в [HANDOFF.md](HANDOFF.md), план робіт — у [TODO.md](TODO.md).
 
 ### Вимоги
 
@@ -68,12 +68,23 @@ go test ./...
 - Обмеження: видалення останніх рядків цілком або переписування рядка разом з усіма наступними не виявляються без зовнішнього якоря — останніх `seq` і `hash`, збережених поза файлом журналу.
 - Статус `counterexample` дозволений лише для `cycle_candidate`.
 
+### Пакет `vm`
+
+Віртуальна машина, що виконує геноми організмів: лінійний регістровий байткод над великими числами. Повний опис інструкцій, вартості й лімітів — [docs/vm.md](docs/vm.md).
+
+- `Run(prog, limits, costs, state, rng)` виконує програму один раз і повертає причину зупинки, кроки, витрачене паливо, подані числа (`SUBMIT`) і регістри.
+- 16 регістрів `big.Int`, постійна пам'ять організму між запусками (`State`), `r0` на старті — вік організму.
+- Будь-яка послідовність інструкцій — коректна програма; ціна інструкції росте з розміром операндів; ліміти: паливо, кроки, розмір значення в бітах, кількість `SUBMIT`.
+- Пакет не має доступу до файлів, мережі, журналу чи оцінювача.
+
 ### Структура
 
 | Шлях | Призначення |
 |---|---|
 | `collatz/` | Математичне ядро: функції, метрики, детектор циклів, блоковий перехід, тести |
 | `ledger/` | Журнал відкриттів: формат запису, запис і читання з перевіркою, відтворення, тести |
+| `vm/` | Віртуальна машина організмів, тести й fuzz-тест |
+| `docs/vm.md` | Інструкції, вартість і ліміти VM |
 | `HANDOFF.md` | Концепція, математичні визначення, архітектура та план фаз |
 | `TODO.md` | Пункти роботи та їхня історія |
 | `go.mod` | Go-модуль `github.com/andysu/colatz-game` |
@@ -84,7 +95,7 @@ A closed digital environment in which a population of program organisms evolves 
 
 ### Status
 
-Phase 0 is implemented: the mathematical core and the discovery ledger. The organism environment is not implemented yet. The concept, mathematical definitions and architecture requirements are in [HANDOFF.md](HANDOFF.md) (Ukrainian); the work plan is in [TODO.md](TODO.md) (Ukrainian).
+Phase 0 is implemented: the mathematical core and the discovery ledger. Phase 1 (the first living world) is in progress: the organism virtual machine is done; genomes, the evaluator, the ecosystem and the web observer are not implemented yet. The concept, mathematical definitions and architecture requirements are in [HANDOFF.md](HANDOFF.md) (Ukrainian); the work plan is in [TODO.md](TODO.md) (Ukrainian).
 
 ### Requirements
 
@@ -144,12 +155,23 @@ Record fields: `schema`, `seq`, `prev_hash`, `recorded_at` (UTC), `start`, `map`
 - Limitation: removing whole lines from the end, or rewriting a line together with all lines after it, is not detected without an external anchor — the last `seq` and `hash` stored outside the ledger file.
 - Status `counterexample` is allowed only for `cycle_candidate`.
 
+### Package `vm`
+
+Virtual machine that runs organism genomes: linear register bytecode over big integers. Full description of instructions, costs and limits: [docs/vm.md](docs/vm.md) (Ukrainian).
+
+- `Run(prog, limits, costs, state, rng)` executes a program once and returns the halt reason, steps, fuel used, submitted numbers (`SUBMIT`) and registers.
+- 16 `big.Int` registers, persistent organism memory between runs (`State`), `r0` holds the organism's age at start.
+- Any instruction sequence is a valid program; an instruction's price grows with operand size; limits: fuel, steps, value size in bits, number of `SUBMIT`s.
+- The package has no access to files, network, the ledger or the evaluator.
+
 ### Layout
 
 | Path | Purpose |
 |---|---|
 | `collatz/` | Mathematical core: functions, metrics, cycle detector, block transition, tests |
 | `ledger/` | Discovery ledger: record format, verified writing and reading, reproduction, tests |
+| `vm/` | Organism virtual machine, tests and fuzz test |
+| `docs/vm.md` | VM instructions, costs and limits |
 | `HANDOFF.md` | Concept, mathematical definitions, architecture and phase plan |
 | `TODO.md` | Work items and their history |
 | `go.mod` | Go module `github.com/andysu/colatz-game` |
