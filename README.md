@@ -8,7 +8,7 @@
 
 ### Стан
 
-Реалізовано фазу 0: математичне ядро та журнал відкриттів. Фаза 1 (перший живий світ) у роботі: готові віртуальна машина організмів, геноми з мутаціями та довірений оцінювач; екосистема й веб-спостерігач ще не реалізовані. Концепція, математичні визначення та архітектурні вимоги описані в [HANDOFF.md](HANDOFF.md), план робіт — у [TODO.md](TODO.md).
+Реалізовано фазу 0: математичне ядро та журнал відкриттів. Фаза 1 (перший живий світ) у роботі: готові віртуальна машина організмів, геноми з мутаціями, довірений оцінювач та екосистема; запуск із конфігурацією та веб-спостерігач ще не реалізовані. Концепція, математичні визначення та архітектурні вимоги описані в [HANDOFF.md](HANDOFF.md), план робіт — у [TODO.md](TODO.md).
 
 ### Вимоги
 
@@ -113,6 +113,31 @@ go test ./...
 | `cost_per_word_step` | 1 |
 | `record_reward` | 5 000 |
 
+### Пакет `ecosystem`
+
+Світ CAL (HANDOFF.md, розд. 4, 5, 7): тороїдальне поле, у кожній клітинці не більше одного організму.
+
+- `New(cfg, evaluator, events)` розміщує `InitialPopulation` випадкових засновників у випадкових клітинках. `Step()` виконує один тік, `Stats()`, `Organisms()`, `At(x, y)` і `StateHash()` дають стан світу.
+- Тік: організми, живі на початку тіку, діють за зростанням ID. Кожен сплачує утримання, виконує геном у VM (паливо не більше за енергію), його подані числа оцінює `evaluator`, поки є енергія. Загибель — енергія 0 або вік `MaxAge`. При енергії ≥ `ReproduceThreshold` нащадок з мутованим геномом і половиною енергії з'являється у випадковій вільній сусідній клітинці (`moore` — 8 сусідів, `von_neumann` — 4).
+- Іммігранти: якщо наприкінці тіку популяція менша за `MinPopulation`, у випадкові вільні клітинки додаються нові випадкові засновники з `InitialEnergy` (0 вимикає).
+- Енергія не стає від'ємною, а баланс точний: енергія живих = початкова + іммігранти + нагороди − витрати − енергія загиблих.
+- Однакові конфігурація, seed і стан оцінювача дають однакову послідовність станів; `StateHash` — SHA-256 стану світу без рекордів оцінювача (вони відновлюються з журналу відкриттів).
+- Журнал подій JSON Lines (`NewJSONLSink`), окремий від журналу відкриттів: `found`, `immigrate`, `birth` (зі списком мутацій), `death` (причина `energy` або `age`), `record` (посилання на запис журналу відкриттів). Кожен родовід веде до засновника або іммігранта.
+
+| Параметр | За замовчуванням |
+|---|---|
+| `width` × `height` | 32 × 32 |
+| `neighbourhood` | `moore` |
+| `initial_population` | 256 |
+| `min_population` | 64 |
+| `initial_energy` | 50 000 |
+| `upkeep` | 50 за тік |
+| `reproduce_threshold` | 100 000 |
+| `max_age` | 1 000 тіків |
+| `vm` | паливо 10 000, кроки 10 000, 4 096 біт, 4 подання, 8 комірок пам'яті |
+
+Пробний запуск на 5000 тіків зі значеннями за замовчуванням: популяція тримається на 64 переважно завдяки іммігрантам; нові рекорди припиняються приблизно до 1000-го тіку. Налаштування нагород і порогів — у пункті 5.5.
+
 ### Структура
 
 | Шлях | Призначення |
@@ -122,6 +147,7 @@ go test ./...
 | `vm/` | Віртуальна машина організмів, тести й fuzz-тест |
 | `genome/` | Геноми: генерація, мутації, hash, серіалізація, тести |
 | `evaluator/` | Довірений оцінювач: метрики, ніші, вартість, нагороди, тести |
+| `ecosystem/` | Світ: поле, тік, енергія, розмноження, іммігранти, журнал подій, тести |
 | `docs/vm.md` | Інструкції, вартість і ліміти VM |
 | `HANDOFF.md` | Концепція, математичні визначення, архітектура та план фаз |
 | `TODO.md` | Пункти роботи та їхня історія |
@@ -133,7 +159,7 @@ A closed digital environment in which a population of program organisms evolves 
 
 ### Status
 
-Phase 0 is implemented: the mathematical core and the discovery ledger. Phase 1 (the first living world) is in progress: the organism virtual machine, genomes with mutations and the trusted evaluator are done; the ecosystem and the web observer are not implemented yet. The concept, mathematical definitions and architecture requirements are in [HANDOFF.md](HANDOFF.md) (Ukrainian); the work plan is in [TODO.md](TODO.md) (Ukrainian).
+Phase 0 is implemented: the mathematical core and the discovery ledger. Phase 1 (the first living world) is in progress: the organism virtual machine, genomes with mutations, the trusted evaluator and the ecosystem are done; the configured runner and the web observer are not implemented yet. The concept, mathematical definitions and architecture requirements are in [HANDOFF.md](HANDOFF.md) (Ukrainian); the work plan is in [TODO.md](TODO.md) (Ukrainian).
 
 ### Requirements
 
@@ -238,6 +264,31 @@ Trusted evaluator (HANDOFF.md, sections 7, 9): measures numbers submitted by org
 | `cost_per_word_step` | 1 |
 | `record_reward` | 5,000 |
 
+### Package `ecosystem`
+
+The CAL world (HANDOFF.md, sections 4, 5, 7): a toroidal field where every cell holds at most one organism.
+
+- `New(cfg, evaluator, events)` places `InitialPopulation` random founders on random cells. `Step()` runs one tick; `Stats()`, `Organisms()`, `At(x, y)` and `StateHash()` expose the world state.
+- A tick: organisms alive at its start act in ID order. Each pays upkeep, runs its genome in the VM (fuel at most its energy), and its submissions are judged by the `evaluator` while it has energy. Death: energy 0 or age `MaxAge`. With energy ≥ `ReproduceThreshold` a child with a mutated genome and half of the energy appears on a random free neighbouring cell (`moore` — 8 neighbours, `von_neumann` — 4).
+- Immigrants: when the population at the end of a tick is below `MinPopulation`, new random founders with `InitialEnergy` are placed on random free cells (0 disables this).
+- Energy never goes negative and the balance is exact: alive energy = initial + immigrants + rewards − costs − energy of the dead.
+- The same configuration, seed and evaluator state give the same sequence of states; `StateHash` is a SHA-256 of the world state without the evaluator records (they are rebuilt from the discovery ledger).
+- JSON Lines event log (`NewJSONLSink`), separate from the discovery ledger: `found`, `immigrate`, `birth` (with the list of mutations), `death` (cause `energy` or `age`), `record` (reference to the discovery ledger record). Every lineage leads to a founder or an immigrant.
+
+| Parameter | Default |
+|---|---|
+| `width` × `height` | 32 × 32 |
+| `neighbourhood` | `moore` |
+| `initial_population` | 256 |
+| `min_population` | 64 |
+| `initial_energy` | 50,000 |
+| `upkeep` | 50 per tick |
+| `reproduce_threshold` | 100,000 |
+| `max_age` | 1,000 ticks |
+| `vm` | fuel 10,000, steps 10,000, 4,096 bits, 4 submissions, 8 memory cells |
+
+A trial run of 5000 ticks with the defaults: the population stays at 64, mostly through immigrants; new records stop by about tick 1000. Tuning of rewards and thresholds is part of item 5.5.
+
 ### Layout
 
 | Path | Purpose |
@@ -247,6 +298,7 @@ Trusted evaluator (HANDOFF.md, sections 7, 9): measures numbers submitted by org
 | `vm/` | Organism virtual machine, tests and fuzz test |
 | `genome/` | Genomes: generation, mutation, hash, serialization, tests |
 | `evaluator/` | Trusted evaluator: metrics, niches, cost, rewards, tests |
+| `ecosystem/` | World: field, tick, energy, reproduction, immigrants, event log, tests |
 | `docs/vm.md` | VM instructions, costs and limits |
 | `HANDOFF.md` | Concept, mathematical definitions, architecture and phase plan |
 | `TODO.md` | Work items and their history |

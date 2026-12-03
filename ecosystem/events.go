@@ -1,0 +1,75 @@
+package ecosystem
+
+import (
+	"encoding/json"
+	"io"
+
+	"github.com/andysu/colatz-game/genome"
+	"github.com/andysu/colatz-game/ledger"
+)
+
+// Event kinds.
+const (
+	EventFound     = "found"     // founder placed at tick 0
+	EventImmigrate = "immigrate" // random founder added to keep MinPopulation
+	EventBirth     = "birth"     // child born; Mutations lists the applied mutations
+	EventDeath     = "death"     // organism died; Cause says why
+	EventRecord    = "record"    // organism set a niche record (also in the discovery ledger)
+)
+
+// Death causes.
+const (
+	CauseEnergy = "energy" // energy reached zero or below
+	CauseAge    = "age"    // MaxAge reached
+)
+
+// Event is one line of the event log. It is separate from the discovery
+// ledger: it describes the life of the population, not mathematical claims.
+type Event struct {
+	Tick       uint64            `json:"tick"`
+	Kind       string            `json:"kind"`
+	Organism   uint64            `json:"organism"`
+	Parent     uint64            `json:"parent,omitempty"`
+	Founder    uint64            `json:"founder"`
+	Generation uint64            `json:"generation"`
+	GenomeHash string            `json:"genome_hash,omitempty"`
+	X          int               `json:"x"`
+	Y          int               `json:"y"`
+	Energy     int64             `json:"energy"`
+	Age        uint64            `json:"age,omitempty"`
+	Cause      string            `json:"cause,omitempty"`
+	Mutations  []genome.Mutation `json:"mutations,omitempty"`
+	Record     *RecordRef        `json:"record,omitempty"`
+}
+
+// RecordRef points to a discovery ledger record.
+type RecordRef struct {
+	Seq    uint64        `json:"seq"`
+	Metric ledger.Metric `json:"metric"`
+	Start  string        `json:"start"`
+	Value  string        `json:"value"`
+}
+
+func recordEvent(tick uint64, o *Organism, r ledger.Record) Event {
+	return Event{Tick: tick, Kind: EventRecord, Organism: o.ID, Parent: o.Parent, Founder: o.Founder,
+		Generation: o.Generation, GenomeHash: o.GenomeHash, X: o.X, Y: o.Y, Energy: o.Energy,
+		Record: &RecordRef{Seq: r.Seq, Metric: r.Metric, Start: r.Start, Value: r.Value}}
+}
+
+// EventSink receives world events in order.
+type EventSink interface {
+	Emit(Event) error
+}
+
+// JSONLSink writes one JSON object per line.
+type JSONLSink struct{ enc *json.Encoder }
+
+// NewJSONLSink returns a sink writing to w.
+func NewJSONLSink(w io.Writer) *JSONLSink { return &JSONLSink{enc: json.NewEncoder(w)} }
+
+// Emit writes e as one line.
+func (s *JSONLSink) Emit(e Event) error { return s.enc.Encode(e) }
+
+type discard struct{}
+
+func (discard) Emit(Event) error { return nil }
