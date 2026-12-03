@@ -232,6 +232,7 @@ function eventText(e) {
     case "death": return ["загибель", `${o}, причина: ${deathCause[e.cause] || e.cause}, вік ${fmt.format(e.age || 0)}` +
       (e.life ? `, нащадків ${fmt.format(e.life.children)}, рекордів ${fmt.format(e.life.records)}` : "")];
     case "record": return ["рекорд", `${o}: ${e.record.metric} = ${e.record.value}`];
+    case "level": return ["рівень", `${e.task.family}: відкрито рівень ${e.task.level} (${e.task.level * 8} біт)`];
     case "candidate": return ["кандидат", `${o}: ${shortNumber(e.number)} не спустилося нижче себе за бюджет кроків`];
     default: return [e.kind, o];
   }

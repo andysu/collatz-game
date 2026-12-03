@@ -4,21 +4,25 @@
 // slot numbers is a projection).
 //
 // A tick has two phases (ARCH 12.6, item 1). In the execution phase every
-// organism pays upkeep and runs its genome in the VM; a run depends only on
-// the organism's own state, so the order of runs does not matter. In the
-// commit phase, in ID order, submissions are judged by the evaluator (the
-// submitter pays for evaluation, records are discovery rewards; equal records
-// go to the smaller ID), then the dead are removed, then organisms at the
-// reproduction threshold give birth on a random free slot, and finally energy
-// above the cap dissipates. Organisms born during a tick act from the next
-// one. Immigration (only for tests, MinPopulation 0 by default) comes last.
+// organism pays upkeep and runs its genome in the VM, where it may request
+// task instances and answer them (correctness is checked at once); a run
+// depends only on the organism's own state and the state of the world at the
+// start of the tick, so the order of runs does not matter. In the commit
+// phase, in ID order, the task pool of the tick is shared among the correct
+// answers, submissions are judged by the evaluator (the submitter pays for
+// evaluation, records are discovery rewards; equal records go to the smaller
+// ID), then the dead are removed, then organisms at the reproduction threshold
+// give birth on a random free slot, energy above the cap dissipates and, every
+// level_window ticks, task levels open. Organisms born during a tick act from
+// the next one. Immigration (only for tests, MinPopulation 0 by default) comes
+// last.
 //
 // The world is deterministic: the same configuration, seed and evaluator
 // state give the same sequence of states. Energy is conserved by accounting:
 //
-//	alive energy = initial energy + immigration + rewards − costs − energy of the dead − overflow
+//	alive energy = initial energy + immigration + rewards + pool paid − costs − energy of the dead − overflow
 //
-// where costs = compute + upkeep + memory + verify + reproduction. Energy
+// where costs = compute + upkeep + memory + verify + request + reproduction. Energy
 // never goes below zero: a charge larger than the remaining energy takes what
 // is left, and costs count only energy actually paid.
 package ecosystem
@@ -36,6 +40,7 @@ import (
 	"github.com/andysu/collatz-game/evaluator"
 	"github.com/andysu/collatz-game/genome"
 	"github.com/andysu/collatz-game/ledger"
+	"github.com/andysu/collatz-game/tasks"
 	"github.com/andysu/collatz-game/vm"
 )
 
@@ -68,6 +73,7 @@ type Config struct {
 	VM     vm.Limits     `json:"vm"`
 	Costs  vm.Costs      `json:"vm_costs"`
 	Genome genome.Config `json:"genome"`
+	Tasks  TasksConfig   `json:"tasks"`
 }
 
 // DefaultConfig is the initial configuration.
@@ -90,6 +96,7 @@ var DefaultConfig = Config{
 	VM:                 vm.Limits{Fuel: 10_000, MaxSteps: 10_000, MaxBits: 4_096, MaxSubmits: 4, MemSize: 8},
 	Costs:              vm.DefaultCosts,
 	Genome:             genome.DefaultConfig,
+	Tasks:              DefaultTasks,
 }
 
 // maxTickEnergy bounds the energy configured to enter the world at once (all
@@ -147,6 +154,9 @@ func (c Config) Validate() error {
 	if err := c.Genome.Validate(); err != nil {
 		return err
 	}
+	if err := c.Tasks.validate(c.VM.MaxBits); err != nil {
+		return err
+	}
 	// The parent pays the price and keeps at least 1, the child gets at least 1.
 	if c.BirthCost+c.CopyCost*int64(c.Genome.MaxLen) > c.ReproduceThreshold-2 {
 		return bad("birth_cost + copy_cost * genome.max_len must be at most reproduce_threshold - 2")
@@ -190,20 +200,24 @@ type Stats struct {
 	Immigrants    uint64 `json:"immigrants"`
 	InitialEnergy int64  `json:"initial_energy"` // energy given to the initial founders
 	Immigration   int64  `json:"immigration"`    // energy given to immigrants
-	Rewards       int64  `json:"rewards"`
-	Costs         int64  `json:"costs"`      // sum of the five cost components below
-	Dissipated    int64  `json:"dissipated"` // energy held by organisms when they died
-	Overflow      int64  `json:"overflow"`   // energy above the cap, dissipated
+	Rewards       int64  `json:"rewards"`        // evaluator rewards (records)
+	PoolPaid      int64  `json:"pool_paid"`      // task pool shares paid
+	Costs         int64  `json:"costs"`          // sum of the six cost components below
+	Dissipated    int64  `json:"dissipated"`     // energy held by organisms when they died
+	Overflow      int64  `json:"overflow"`       // energy above the cap, dissipated
 	AliveEnergy   int64  `json:"alive_energy"`
 
 	ComputeCosts      int64 `json:"compute_costs"`      // VM fuel
 	UpkeepCosts       int64 `json:"upkeep_costs"`       // base upkeep and genome length
 	MemoryCosts       int64 `json:"memory_costs"`       // persistent memory
-	VerifyCosts       int64 `json:"verify_costs"`       // evaluation of submissions
+	VerifyCosts       int64 `json:"verify_costs"`       // evaluation of submissions and verification of answers
+	RequestCosts      int64 `json:"request_costs"`      // task requests
 	ReproductionCosts int64 `json:"reproduction_costs"` // birth and copy prices
 
 	FailedBirths uint64 `json:"failed_births"` // births at the threshold prevented by a full population
 	AgeDeaths    uint64 `json:"age_deaths"`    // deaths at MaxAge; the rest of Deaths ran out of energy
+
+	Tasks TaskStats `json:"tasks"` // per family
 
 	Submissions    uint64 `json:"submissions"`      // submissions evaluated (charged)
 	NewNumbers     uint64 `json:"new_numbers"`      // odd numbers > 0 not among the remembered ones
@@ -225,6 +239,9 @@ type World struct {
 	nextID uint64
 	stats  Stats
 	seen   *seenSet
+	levels [tasks.NumIDs]levelState
+	// answered holds the most recent paid task instances.
+	answered answeredSet
 
 	permuteRuns *rand.Rand // tests only: run the execution phase in a random order
 }
@@ -251,6 +268,13 @@ func New(cfg Config, eval *evaluator.Evaluator, events EventSink) (*World, error
 		slots:  make([]*Organism, cfg.Slots),
 		nextID: 1,
 		seen:   newSeenSet(cfg.SeenCapacity),
+
+		answered: newAnsweredSet(cfg.Tasks.AnsweredCapacity),
+	}
+	for id := tasks.ID(1); id < tasks.NumIDs; id++ {
+		if cfg.Tasks.Weights.Of(id) > 0 {
+			w.levels[id].open = 1
+		}
 	}
 	for _, c := range w.rng.Perm(len(w.slots))[:cfg.InitialPopulation] {
 		if err := w.found(c, EventFound); err != nil {
@@ -341,7 +365,7 @@ func (w *World) sortAlive() {
 // inconsistent with its logs and should not be stepped further.
 func (w *World) Step() (err error) {
 	s := &w.stats
-	if max(s.InitialEnergy+s.Immigration, s.Rewards, s.Costs, s.Dissipated, s.Overflow) > counterLimit {
+	if max(s.InitialEnergy+s.Immigration, s.Rewards, s.PoolPaid, s.Costs, s.Dissipated, s.Overflow) > counterLimit {
 		return ErrCounterLimit
 	}
 	s.Tick++
@@ -367,6 +391,7 @@ func (w *World) Step() (err error) {
 
 	// Execution phase: each run uses only the organism's own state.
 	subs := make([][]*big.Int, len(actors))
+	envs := make([]*taskEnv, len(actors))
 	order := make([]int, len(actors))
 	for i := range order {
 		order[i] = i
@@ -375,9 +400,25 @@ func (w *World) Step() (err error) {
 		w.permuteRuns.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
 	}
 	for _, i := range order {
-		subs[i] = w.run(actors[i])
+		subs[i], envs[i] = w.run(actors[i])
 	}
-	// Commit phase, in ID order: judgement, deaths, births, energy cap.
+	// Commit phase, in ID order: task pool, judgement, deaths, births, energy
+	// cap, levels.
+	for _, e := range envs {
+		for id := tasks.ID(1); id < tasks.NumIDs; id++ {
+			a, r := s.Tasks.Of(id), e.stats.Of(id)
+			a.Requests += r.Requests
+			a.Issued += r.Issued
+			a.Correct += r.Correct
+			a.Wrong += r.Wrong
+			a.Known += r.Known
+			w.levels[id].attempts += e.top[id].attempts
+			w.levels[id].correct += e.top[id].correct
+		}
+	}
+	if err := w.payPool(envs); err != nil {
+		return err
+	}
 	for i, o := range actors {
 		if err := w.judge(o, subs[i]); err != nil {
 			return err
@@ -412,23 +453,31 @@ func (w *World) Step() (err error) {
 			o.Energy = limit
 		}
 	}
+	if s.Tick%w.cfg.Tasks.LevelWindow == 0 {
+		return w.updateLevels()
+	}
 	return nil
 }
 
 // run is the execution phase of one organism: upkeep, then one VM run with
-// fuel limited by the remaining energy. It returns the submissions.
-func (w *World) run(o *Organism) []*big.Int {
+// fuel limited by the remaining energy. It returns the submissions and the
+// task results of the run. Task request and verification prices are paid as
+// fuel and counted as request and verify costs.
+func (w *World) run(o *Organism) ([]*big.Int, *taskEnv) {
 	s := &w.stats
+	env := &taskEnv{w: w, o: o, energy: big.NewInt(o.Energy)}
 	w.charge(o, w.cfg.Upkeep+w.cfg.GenomeUpkeep*int64(len(o.Genome.Code)), &s.UpkeepCosts)
 	w.charge(o, (w.cfg.MemoryUpkeep*memoryBits(o.State)+63)/64, &s.MemoryCosts)
 	if o.Energy <= 0 {
-		return nil
+		return nil, env
 	}
 	limits := w.cfg.VM
 	limits.Fuel = min(limits.Fuel, uint64(o.Energy))
-	res := vm.Run(o.Genome.Code, limits, w.cfg.Costs, o.State, rand.New(rand.NewPCG(o.Seed, o.State.Age)))
-	w.charge(o, int64(res.FuelUsed), &s.ComputeCosts)
-	return res.Submissions
+	res := vm.RunEnv(o.Genome.Code, limits, w.cfg.Costs, o.State, rand.New(rand.NewPCG(o.Seed, o.State.Age)), env)
+	w.charge(o, int64(env.spentRequest), &s.RequestCosts)
+	w.charge(o, int64(env.spentVerify), &s.VerifyCosts)
+	w.charge(o, int64(res.FuelUsed-env.spentRequest-env.spentVerify), &s.ComputeCosts)
+	return res.Submissions, env
 }
 
 // memoryBits is the number of bits held in persistent memory (ARCH 14.5,
@@ -567,6 +616,9 @@ func birthSource(seed, id, n uint64) *rand.PCG {
 // Stats returns the world counters.
 func (w *World) Stats() Stats {
 	s := w.stats
+	for id := tasks.ID(1); id < tasks.NumIDs; id++ {
+		s.Tasks.Of(id).Level = w.levels[id].open
+	}
 	s.Population = len(w.alive)
 	for _, o := range w.alive {
 		s.AliveEnergy += o.Energy
@@ -614,8 +666,17 @@ func (w *World) StateHash() string {
 		int64(s.Immigrants), s.Immigration, int64(s.Submissions), int64(s.NewNumbers), int64(s.Candidates),
 		int64(s.MaxSubmitBits), int64(s.LastRecordTick), int64(w.seen.digest), int64(len(w.seen.ring)), int64(w.seen.next),
 		s.Overflow, s.ComputeCosts, s.UpkeepCosts, s.MemoryCosts, s.VerifyCosts, s.ReproductionCosts,
-		int64(s.FailedBirths), int64(s.AgeDeaths), int64(len(w.free))} {
+		int64(s.FailedBirths), int64(s.AgeDeaths), int64(len(w.free)), s.PoolPaid, s.RequestCosts,
+		int64(len(w.answered.ring)), int64(w.answered.next)} {
 		put(uint64(v))
+	}
+	h.Write(w.answered.digest[:])
+	for id := tasks.ID(1); id < tasks.NumIDs; id++ {
+		f, l := s.Tasks.Of(id), w.levels[id]
+		for _, v := range []uint64{uint64(f.Level), f.Requests, f.Issued, f.Correct, f.Wrong, f.Known, f.Rewarded, uint64(f.Paid),
+			uint64(l.open), l.attempts, l.correct} {
+			put(v)
+		}
 	}
 	for _, c := range w.free {
 		put(uint64(c))

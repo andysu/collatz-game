@@ -430,3 +430,106 @@ func FuzzRun(f *testing.F) {
 		}
 	})
 }
+
+// fakeEnv issues instances whose answer is the sum of the two parameters.
+type fakeEnv struct {
+	open     bool
+	want     *big.Int
+	tasks    int
+	answers  [][]*big.Int
+	families []string
+}
+
+func (e *fakeEnv) RequestPrice() uint64 { return 100 }
+func (e *fakeEnv) AnswerPrice() uint64  { return 50 }
+func (e *fakeEnv) Drop()                { e.open = false }
+func (e *fakeEnv) AnswerLen() int {
+	if e.open {
+		return 1
+	}
+	return 0
+}
+func (e *fakeEnv) Task(family, level *big.Int) ([2]*big.Int, bool) {
+	e.families = append(e.families, family.String()+"/"+level.String())
+	if family.Int64() != 7 || e.tasks >= 2 {
+		return [2]*big.Int{}, false
+	}
+	e.tasks++
+	e.open = true
+	x, y := big.NewInt(int64(10*e.tasks)), big.NewInt(3)
+	e.want = new(big.Int).Add(x, y)
+	return [2]*big.Int{x, y}, true
+}
+func (e *fakeEnv) Answer(vals []*big.Int) int64 {
+	e.answers = append(e.answers, vals)
+	e.open = false
+	if vals[0].Cmp(e.want) == 0 {
+		return AnswerReward
+	}
+	return AnswerWrong
+}
+func (e *fakeEnv) Energy() *big.Int            { return big.NewInt(12345) }
+func (e *fakeEnv) Level(family *big.Int) int64 { return family.Int64() * 2 }
+
+func TestTaskAPI(t *testing.T) {
+	prog := []Instr{
+		set(1, 7), set(2, 3),
+		{Op: TASK, A: 4, B: 1, C: 2},                // r4 = 1, r5 = 10, r6 = 3
+		op3(ADD, 7, 5, 6),                           // r7 = 13
+		{Op: ANSWER, A: 7},                          // r7 = 1
+		{Op: ANSWER, A: 8},                          // no open task: r8 = 3
+		{Op: TASK, A: 9, B: 1, C: 2},                // r9 = 1, r10 = 20, r11 = 3
+		{Op: ANSWER, A: 12},                         // r12 = 0 (wrong answer 0)
+		{Op: TASK, A: 13, B: 1, C: 2},               // limit reached: r13 = 0, r14 = r15 = 0
+		{Op: TASK, A: 0, B: 12, C: 2},               // family 0 refused: r0 = 0, r1 = r2 = 0
+		{Op: ENERGY, A: 3}, {Op: LEVEL, A: 2, B: 5}, // r3 = 12345, r2 = 20
+	}
+	env := &fakeEnv{}
+	st := NewState(DefaultLimits)
+	res := RunEnv(prog, DefaultLimits, DefaultCosts, st, rng(1), env)
+	want := map[int]int64{4: 1, 5: 10, 6: 3, 7: 1, 8: 3, 9: 1, 10: 20, 11: 3, 12: 0, 13: 0, 14: 0, 15: 0, 0: 0, 1: 0, 3: 12345, 2: 20}
+	for r, v := range want {
+		if res.Regs[r].Int64() != v {
+			t.Errorf("r%d = %s; want %d", r, res.Regs[r], v)
+		}
+	}
+	if res.Halt != Halted || len(env.answers) != 2 || strings.Join(env.families, ",") != "7/3,7/3,7/3,0/3" {
+		t.Fatalf("halt %v, answers %d, requests %v", res.Halt, len(env.answers), env.families)
+	}
+	// Fuel: 4 requests at 100, 2 verified answers at 50 plus one word each,
+	// on top of the instruction costs without the world.
+	plain := Run(prog, DefaultLimits, DefaultCosts, NewState(DefaultLimits), rng(1))
+	if extra := res.FuelUsed - plain.FuelUsed; extra != 4*100+2*(50+1) {
+		t.Fatalf("world prices %d; want %d", extra, 4*100+2*51)
+	}
+	// Without a world TASK is refused and ANSWER finds no task.
+	if plain.Regs[4].Sign() != 0 || plain.Regs[7].Int64() != AnswerNoTask || plain.Regs[3].Sign() != 0 {
+		t.Fatalf("nil env: r4 %s r7 %s r3 %s", plain.Regs[4], plain.Regs[7], plain.Regs[3])
+	}
+}
+
+// A TASK whose request price the remaining fuel cannot pay is refused without
+// reaching the world (ARCH 12.6, item 6); an ANSWER whose verification price
+// it cannot pay stops the run before the call.
+func TestTaskPriceNeedsFuel(t *testing.T) {
+	env := &fakeEnv{}
+	l := DefaultLimits
+	l.Fuel = 100 // SET costs 1, TASK costs 1 + 2 + 100
+	res := RunEnv([]Instr{set(1, 7), {Op: TASK, A: 4, B: 1, C: 2}, set(5, 9), {Op: TASK, A: 4, B: 1, C: 2}}, l, DefaultCosts, NewState(l), rng(1), env)
+	if res.Halt != Halted || len(env.families) != 0 || res.FuelUsed != 8 || res.Regs[4].Int64() != TaskRefused || res.Regs[5].Sign() != 0 {
+		t.Fatalf("%+v, requests %v", res, env.families)
+	}
+	env = &fakeEnv{}
+	l.Fuel = 110 // 104 for SET and TASK, ANSWER needs more than 50
+	res = RunEnv([]Instr{set(1, 7), {Op: TASK, A: 4, B: 1, C: 2}, {Op: ANSWER, A: 6}}, l, DefaultCosts, NewState(l), rng(1), env)
+	if res.Halt != OutOfFuel || len(env.families) != 1 || len(env.answers) != 0 || res.FuelUsed != 104 {
+		t.Fatalf("%+v, requests %v, answers %d", res, env.families, len(env.answers))
+	}
+	// A TASK refused for fuel still replaces the open task.
+	env = &fakeEnv{}
+	l.Fuel = 120
+	res = RunEnv([]Instr{set(1, 7), {Op: TASK, A: 4, B: 1, C: 2}, {Op: TASK, A: 4, B: 1, C: 2}, {Op: ANSWER, A: 6}}, l, DefaultCosts, NewState(l), rng(1), env)
+	if res.Halt != Halted || len(env.families) != 1 || len(env.answers) != 0 || res.Regs[6].Int64() != AnswerNoTask {
+		t.Fatalf("%+v, requests %v, answers %d", res, env.families, len(env.answers))
+	}
+}

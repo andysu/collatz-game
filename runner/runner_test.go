@@ -88,7 +88,7 @@ func readSummary(t *testing.T, dir string) Summary {
 func TestRunWritesResults(t *testing.T) {
 	cfg := shortConfig()
 	cfg.MetricsEvery = 10
-	cfg.World.Seed = 6 // a seed whose organisms submit odd numbers and set records
+	cfg.World.Seed = 4 // a seed whose organisms submit odd numbers and set records
 	dir := filepath.Join(t.TempDir(), DirName(cfg.World.Seed, fixed()))
 	var progress bytes.Buffer
 	sum, err := Run(context.Background(), cfg, dir, Options{Now: fixed, Progress: &progress, Every: 10})
@@ -154,6 +154,7 @@ func TestRunWritesResults(t *testing.T) {
 	// counters and the last line agrees with the summary.
 	lines := readMetrics(t, dir)
 	var total Window
+	var taskRequests uint64
 	for i, m := range lines {
 		if m.Tick != uint64(10*i) || (i > 0 && m.Window.Ticks != 10) {
 			t.Fatalf("line %d: tick %d window %d", i, m.Tick, m.Window.Ticks)
@@ -175,25 +176,33 @@ func TestRunWritesResults(t *testing.T) {
 		total.UpkeepCosts += w.UpkeepCosts
 		total.MemoryCosts += w.MemoryCosts
 		total.VerifyCosts += w.VerifyCosts
+		total.RequestCosts += w.RequestCosts
+		total.PoolPaid += w.PoolPaid
+		taskRequests += w.Tasks.C1.Requests + w.Tasks.S1.Requests + w.Tasks.S3.Requests
 		total.ReproductionCosts += w.ReproductionCosts
 		total.FailedBirths += w.FailedBirths
 		total.AgeDeaths += w.AgeDeaths
-		if w.Costs != w.ComputeCosts+w.UpkeepCosts+w.MemoryCosts+w.VerifyCosts+w.ReproductionCosts {
+		if w.Costs != w.ComputeCosts+w.UpkeepCosts+w.MemoryCosts+w.VerifyCosts+w.RequestCosts+w.ReproductionCosts {
 			t.Fatalf("line %d: cost components do not add up: %+v", i, w)
 		}
-		if i > 0 && m.AliveEnergy-lines[i-1].AliveEnergy != w.Immigration+w.Rewards-w.Costs-w.Dissipated-w.Overflow {
+		if i > 0 && m.AliveEnergy-lines[i-1].AliveEnergy != w.Immigration+w.Rewards+w.PoolPaid-w.Costs-w.Dissipated-w.Overflow {
 			t.Fatalf("line %d: energy balance does not hold: %+v", i, m)
 		}
 	}
 	last := lines[len(lines)-1]
-	if len(lines) != 5 || lines[0].Population != 40 || lines[0].FoundersAlive != 40 || lines[0].Window != (Window{}) {
+	first := lines[0].Window
+	first.Tasks = ecosystem.TaskStats{} // holds the open levels
+	if len(lines) != 5 || lines[0].Population != 40 || lines[0].FoundersAlive != 40 || first != (Window{}) {
 		t.Fatalf("%d lines, first %+v", len(lines), lines[0])
 	}
 	want := Window{Births: s.Births, Deaths: s.Deaths, Immigrants: s.Immigrants, Submissions: s.Submissions,
 		NewNumbers: s.NewNumbers, Candidates: s.Candidates, Records: s.Records, Rewards: s.Rewards, Costs: s.Costs,
 		Immigration: s.Immigration, Dissipated: s.Dissipated, Overflow: s.Overflow, ComputeCosts: s.ComputeCosts,
-		UpkeepCosts: s.UpkeepCosts, MemoryCosts: s.MemoryCosts, VerifyCosts: s.VerifyCosts,
+		UpkeepCosts: s.UpkeepCosts, MemoryCosts: s.MemoryCosts, VerifyCosts: s.VerifyCosts, RequestCosts: s.RequestCosts, PoolPaid: s.PoolPaid,
 		ReproductionCosts: s.ReproductionCosts, FailedBirths: s.FailedBirths, AgeDeaths: s.AgeDeaths}
+	if ts := s.Tasks; taskRequests != ts.C1.Requests+ts.S1.Requests+ts.S3.Requests || last.Tasks != ts {
+		t.Fatalf("task windows add up to %d requests; stats %+v", taskRequests, ts)
+	}
 	total.Ticks = 0
 	if total != want {
 		t.Fatalf("windows add up to %+v, stats %+v", total, want)
@@ -242,7 +251,7 @@ func TestRunIsDeterministic(t *testing.T) {
 			t.Fatal(err)
 		}
 		var all []byte
-		for _, name := range []string{"events.jsonl", "metrics.jsonl", "candidates.jsonl", "genomes.jsonl", "summary.json"} {
+		for _, name := range []string{"events.jsonl", "metrics.jsonl", "candidates.jsonl", "genomes.jsonl", "rewards.jsonl", "summary.json"} {
 			b, _ := os.ReadFile(filepath.Join(dir, name))
 			b = bytes.ReplaceAll(b, []byte(dir), nil) // summary.json holds the directory
 			all = append(all, b...)
@@ -334,7 +343,7 @@ func readCandidates(t *testing.T, dir string) []Candidate {
 
 func TestRunCandidates(t *testing.T) {
 	cfg := shortConfig()
-	cfg.World.Seed = 6
+	cfg.World.Seed = 4
 	cfg.Evaluator.Budget = 3 // only n ≡ 1 (mod 4) descends within 3 steps
 	dir := filepath.Join(t.TempDir(), "run")
 	sum, err := Run(context.Background(), cfg, dir, Options{Now: fixed})
@@ -356,5 +365,26 @@ func TestRunCandidates(t *testing.T) {
 		if m.Descended {
 			t.Fatalf("%s descends within the budget", x.Number)
 		}
+	}
+}
+
+// Reward events go only to rewards.jsonl; other events skip it.
+func TestTeeRoutesRewards(t *testing.T) {
+	var log, rewards bytes.Buffer
+	tt := tee{files: []ecosystem.EventSink{ecosystem.NewJSONLSink(&log)}, rewards: rewardLog{json.NewEncoder(&rewards)}}
+	reward := ecosystem.Event{Tick: 3, Kind: ecosystem.EventReward, Organism: 9, GenomeHash: "h", Reward: 77,
+		Task: &ecosystem.TaskRef{Family: "C1", Level: 2, Params: []string{"201"}, Answer: []string{"6"}}}
+	if err := tt.Emit(reward); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Emit(ecosystem.Event{Tick: 3, Kind: ecosystem.EventLevel, Task: &ecosystem.TaskRef{Family: "C1", Level: 3}}); err != nil {
+		t.Fatal(err)
+	}
+	var r Reward
+	if err := json.Unmarshal(rewards.Bytes(), &r); err != nil || r.Reward != 77 || r.Family != "C1" || r.Level != 2 || r.Answer[0] != "6" {
+		t.Fatalf("rewards.jsonl %q: %v", rewards.String(), err)
+	}
+	if strings.Count(log.String(), "\n") != 1 || !strings.Contains(log.String(), `"kind":"level"`) {
+		t.Fatalf("events.jsonl %q", log.String())
 	}
 }

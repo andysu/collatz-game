@@ -16,6 +16,8 @@ const (
 	EventDeath     = "death"     // organism died; Cause says why
 	EventRecord    = "record"    // organism set a niche record (also in the discovery ledger)
 	EventCandidate = "candidate" // new number did not descend within the evaluator budget; Number holds it
+	EventReward    = "reward"    // pool share paid for a correct answer; Task and Reward describe it
+	EventLevel     = "level"     // a family opened its next level; Task names it (Organism is 0)
 )
 
 // Death causes.
@@ -42,10 +44,20 @@ type Event struct {
 	Record     *RecordRef        `json:"record,omitempty"`
 	Number     string            `json:"number,omitempty"` // decimal, for EventCandidate
 	Life       *Life             `json:"life,omitempty"`   // summary of the life, for EventDeath
+	Task       *TaskRef          `json:"task,omitempty"`   // for EventReward and EventLevel
+	Reward     int64             `json:"reward,omitempty"` // for EventReward
 
 	// Genome is the new organism's genome in found, immigrate and birth
 	// events, for genome archives. It is not written to the event log.
 	Genome genome.Genome `json:"-"`
+}
+
+// TaskRef describes a task instance and an answer (decimal numbers).
+type TaskRef struct {
+	Family string   `json:"family"`
+	Level  int      `json:"level"`
+	Params []string `json:"params,omitempty"`
+	Answer []string `json:"answer,omitempty"`
 }
 
 // Life summarizes the life of a dead organism (ARCH 17.1, item 3).

@@ -59,12 +59,12 @@ func checkInvariants(t *testing.T, w *World) {
 	if s.Dissipated < 0 || s.Costs < 0 || s.Overflow < 0 {
 		t.Fatalf("tick %d: negative counters %+v", s.Tick, s)
 	}
-	if s.Costs != s.ComputeCosts+s.UpkeepCosts+s.MemoryCosts+s.VerifyCosts+s.ReproductionCosts {
+	if s.Costs != s.ComputeCosts+s.UpkeepCosts+s.MemoryCosts+s.VerifyCosts+s.RequestCosts+s.ReproductionCosts {
 		t.Fatalf("tick %d: costs %d are not the sum of their components %+v", s.Tick, s.Costs, s)
 	}
-	if s.AliveEnergy != s.InitialEnergy+s.Immigration+s.Rewards-s.Costs-s.Dissipated-s.Overflow {
-		t.Fatalf("tick %d: energy %d != %d + %d + %d - %d - %d - %d", s.Tick, s.AliveEnergy, s.InitialEnergy,
-			s.Immigration, s.Rewards, s.Costs, s.Dissipated, s.Overflow)
+	if s.AliveEnergy != s.InitialEnergy+s.Immigration+s.Rewards+s.PoolPaid-s.Costs-s.Dissipated-s.Overflow {
+		t.Fatalf("tick %d: energy %d != %d + %d + %d + %d - %d - %d - %d", s.Tick, s.AliveEnergy, s.InitialEnergy,
+			s.Immigration, s.Rewards, s.PoolPaid, s.Costs, s.Dissipated, s.Overflow)
 	}
 	occupied := 0
 	for i, o := range w.slots {

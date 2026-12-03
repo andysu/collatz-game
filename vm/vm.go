@@ -56,6 +56,10 @@ const (
 	STORE            // mem[Imm mod MemSize] = rA
 	SUBMIT           // submit rA to the evaluator if rA > 0 and the submit limit is not reached
 	HALT             // stop
+	TASK             // request a task of family rB at level rC: r(A) = status, r(A+1), r(A+2) = parameters
+	ANSWER           // answer the open task with r(A)..r(A+L-1); r(A) = result code
+	ENERGY           // rA = the organism's energy at the start of the tick
+	LEVEL            // rA = highest open level of family rB
 	numOps
 )
 
@@ -66,6 +70,46 @@ var opNames = [...]string{
 	"NOP", "SET", "MOV", "ADD", "SUB", "MUL", "DIV", "MOD", "SHL", "SHR",
 	"AND", "OR", "XOR", "POPCNT", "BITLEN", "V2", "GCD", "COL", "ACC", "RAND",
 	"JMP", "JZ", "JLT", "JEQ", "LOAD", "STORE", "SUBMIT", "HALT",
+	"TASK", "ANSWER", "ENERGY", "LEVEL",
+}
+
+// Result codes of ANSWER (docs/ARCH.md 12.6, item 6).
+const (
+	AnswerWrong   = 0 // the answer is wrong
+	AnswerReward  = 1 // correct; the reward is settled in the commit phase
+	AnswerKnown   = 2 // correct, but not new
+	AnswerNoTask  = 3 // no open task
+	MaxAnswerLen  = 5 // longest answer of any family
+	TaskRefused   = 0 // TASK status: family disabled, level closed, request limit reached or fuel short of the request price
+	TaskIssued    = 1 // TASK status: an instance was issued
+	maxTaskParams = 2
+)
+
+// Env connects a run to the world: the task and resource API (docs/ARCH.md
+// 12.6, items 6–7). Its answers must depend only on the organism's own state
+// and the state of the world at the start of the tick. A nil Env refuses
+// every task, answers AnswerNoTask and reports 0 for ENERGY and LEVEL.
+type Env interface {
+	// RequestPrice is the fuel price of one TASK request, charged also when
+	// Task refuses. A TASK whose remaining fuel does not cover it pays only
+	// its instruction price, gets TaskRefused and calls Drop instead of Task.
+	RequestPrice() uint64
+	// Drop closes the open task without a request.
+	Drop()
+	// Task issues an instance of family at level and returns its parameters
+	// (nil for an unused one), or ok = false.
+	Task(family, level *big.Int) (params [maxTaskParams]*big.Int, ok bool)
+	// AnswerLen is the answer length of the open task, 0 if there is none.
+	AnswerLen() int
+	// AnswerPrice is the fuel price of verifying an answer to the open task.
+	AnswerPrice() uint64
+	// Answer verifies vals (AnswerLen values) for the open task, closes it and
+	// returns a result code.
+	Answer(vals []*big.Int) int64
+	// Energy is the organism's energy at the start of the tick.
+	Energy() *big.Int
+	// Level is the highest open level of family, 0 if the family is disabled.
+	Level(family *big.Int) int64
 }
 
 // String returns the mnemonic, or "NOP" for an undefined opcode.
@@ -177,9 +221,16 @@ func wrap(imm int64, n int) int {
 }
 
 // Run executes prog once with the given limits, costs, state and random
-// source. It updates st.Mem and increments st.Age. The random source must be
-// deterministic for reproducible runs. Run never panics on any program.
+// source, without a world (nil Env). See RunEnv.
 func Run(prog []Instr, l Limits, c Costs, st *State, rng *rand.Rand) Result {
+	return RunEnv(prog, l, c, st, rng, nil)
+}
+
+// RunEnv executes prog once with the given limits, costs, state, random source
+// and world interface env (may be nil). It updates st.Mem and increments
+// st.Age. The random source must be deterministic for reproducible runs.
+// RunEnv never panics on any program.
+func RunEnv(prog []Instr, l Limits, c Costs, st *State, rng *rand.Rand, env Env) Result {
 	var res Result
 	r := &res.Regs
 	for i := range r {
@@ -218,6 +269,27 @@ func Run(prog []Instr, l Limits, c Costs, st *State, rng *rand.Rand) Result {
 
 		work := cost(in.Op, a, b, cc, cell, l)
 		price := c.Base + c.PerWord*work
+		var vals []*big.Int // ANSWER operands
+		unpaid := false     // TASK whose request price the fuel does not cover
+		if env != nil {
+			switch in.Op {
+			case TASK:
+				if p := env.RequestPrice(); price <= fuel && p <= fuel-price {
+					price += p
+				} else {
+					unpaid = true // refused without a request (ARCH 12.6, item 6)
+				}
+			case ANSWER:
+				if n := env.AnswerLen(); n > 0 {
+					vals = make([]*big.Int, min(n, MaxAnswerLen))
+					for i := range vals {
+						vals[i] = r[(int(in.A)+i)%NumRegs]
+						price += c.PerWord * words(vals[i])
+					}
+					price += env.AnswerPrice()
+				}
+			}
+		}
 		if price > fuel {
 			res.Halt = OutOfFuel
 			return res
@@ -337,6 +409,54 @@ func Run(prog []Instr, l Limits, c Costs, st *State, rng *rand.Rand) Result {
 		case HALT:
 			res.Halt = Halted
 			return res
+		case TASK:
+			p1, p2 := r[(int(in.A)+1)%NumRegs], r[(int(in.A)+2)%NumRegs]
+			var params [maxTaskParams]*big.Int
+			ok := false
+			if env != nil && unpaid {
+				env.Drop() // a new TASK replaces the open task even when refused
+			} else if env != nil {
+				params, ok = env.Task(new(big.Int).Set(b), new(big.Int).Set(cc))
+			}
+			p1.SetInt64(0)
+			p2.SetInt64(0)
+			if ok {
+				if params[0] != nil {
+					p1.Set(params[0])
+				}
+				if params[1] != nil {
+					p2.Set(params[1])
+				}
+				if uint(p1.BitLen()) > l.MaxBits || uint(p2.BitLen()) > l.MaxBits {
+					p1.SetInt64(0)
+					p2.SetInt64(0)
+					return fault()
+				}
+				a.SetInt64(TaskIssued)
+			} else {
+				a.SetInt64(TaskRefused)
+			}
+		case ANSWER:
+			code := int64(AnswerNoTask)
+			if len(vals) > 0 {
+				cp := make([]*big.Int, len(vals))
+				for i, v := range vals {
+					cp[i] = new(big.Int).Set(v)
+				}
+				code = env.Answer(cp)
+			}
+			a.SetInt64(code)
+		case ENERGY:
+			a.SetInt64(0)
+			if env != nil {
+				a.Set(env.Energy())
+			}
+		case LEVEL:
+			lv := int64(0)
+			if env != nil {
+				lv = env.Level(new(big.Int).Set(b))
+			}
+			a.SetInt64(lv)
 		}
 		if uint(a.BitLen()) > l.MaxBits {
 			return fault()
@@ -378,6 +498,12 @@ func cost(op Op, a, b, c, cell *big.Int, l Limits) uint64 {
 		return max(words(a), words(cell))
 	case STORE, SUBMIT:
 		return words(a)
+	case TASK:
+		return words(b) + words(c)
+	case LEVEL:
+		return words(b)
+	case ENERGY:
+		return 1
 	default:
 		return 0
 	}

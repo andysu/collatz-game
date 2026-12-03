@@ -27,6 +27,8 @@ type Metrics struct {
 	MaxSubmitBits    int    `json:"max_submit_bits"`    // since the start of the run
 	TicksSinceRecord uint64 `json:"ticks_since_record"` // since the start if there is no record yet
 
+	Tasks ecosystem.TaskStats `json:"tasks"` // per family since the start of the run, with the open level
+
 	Window Window `json:"window"`
 }
 
@@ -40,7 +42,8 @@ type Window struct {
 	NewNumbers  uint64 `json:"new_numbers"`
 	Candidates  uint64 `json:"candidates"`
 	Records     uint64 `json:"records"`
-	Rewards     int64  `json:"rewards"`
+	Rewards     int64  `json:"rewards"`   // evaluator rewards (records)
+	PoolPaid    int64  `json:"pool_paid"` // task pool shares
 	Costs       int64  `json:"costs"`
 	Immigration int64  `json:"immigration"` // energy given to immigrants
 	Dissipated  int64  `json:"dissipated"`  // energy held by organisms when they died
@@ -51,14 +54,17 @@ type Window struct {
 	UpkeepCosts       int64 `json:"upkeep_costs"`
 	MemoryCosts       int64 `json:"memory_costs"`
 	VerifyCosts       int64 `json:"verify_costs"`
+	RequestCosts      int64 `json:"request_costs"`
 	ReproductionCosts int64 `json:"reproduction_costs"`
 
 	FailedBirths uint64 `json:"failed_births"` // births prevented by a full population
 	AgeDeaths    uint64 `json:"age_deaths"`    // deaths at max_age; the rest ran out of energy
+
+	Tasks ecosystem.TaskStats `json:"tasks"` // per family in the window; level is the open level at the end
 }
 
 // The change of alive_energy between two lines is exactly
-// immigration + rewards − costs − dissipated − overflow of the later line's
+// immigration + rewards + pool_paid − costs − dissipated − overflow of the later line's
 // window (docs/ARCH.md 14.5).
 
 // census counts the living organisms of w.
@@ -106,16 +112,17 @@ func (m *metricsLog) write(w *ecosystem.World, niches int) error {
 		Tick: s.Tick, Population: s.Population, Families: c.families, MaxGeneration: c.maxGeneration,
 		FoundersAlive: c.founders, ImmigrantsAlive: c.immigrants, SubmittersAlive: c.submitters,
 		AliveEnergy: s.AliveEnergy, Records: s.Records, Niches: niches, Candidates: s.Candidates,
-		MaxSubmitBits: s.MaxSubmitBits, TicksSinceRecord: s.Tick - s.LastRecordTick,
+		MaxSubmitBits: s.MaxSubmitBits, TicksSinceRecord: s.Tick - s.LastRecordTick, Tasks: s.Tasks,
 		Window: Window{
 			Ticks: s.Tick - p.Tick, Births: s.Births - p.Births, Deaths: s.Deaths - p.Deaths,
 			Immigrants: s.Immigrants - p.Immigrants, Submissions: s.Submissions - p.Submissions,
 			NewNumbers: s.NewNumbers - p.NewNumbers, Candidates: s.Candidates - p.Candidates,
-			Records: s.Records - p.Records, Rewards: s.Rewards - p.Rewards, Costs: s.Costs - p.Costs,
+			Records: s.Records - p.Records, Rewards: s.Rewards - p.Rewards, PoolPaid: s.PoolPaid - p.PoolPaid, Costs: s.Costs - p.Costs,
 			Immigration: s.Immigration - p.Immigration, Dissipated: s.Dissipated - p.Dissipated,
 			Overflow: s.Overflow - p.Overflow, ComputeCosts: s.ComputeCosts - p.ComputeCosts,
 			UpkeepCosts: s.UpkeepCosts - p.UpkeepCosts, MemoryCosts: s.MemoryCosts - p.MemoryCosts,
-			VerifyCosts: s.VerifyCosts - p.VerifyCosts, ReproductionCosts: s.ReproductionCosts - p.ReproductionCosts,
+			VerifyCosts: s.VerifyCosts - p.VerifyCosts, RequestCosts: s.RequestCosts - p.RequestCosts,
+			ReproductionCosts: s.ReproductionCosts - p.ReproductionCosts, Tasks: s.Tasks.Sub(p.Tasks),
 			FailedBirths: s.FailedBirths - p.FailedBirths, AgeDeaths: s.AgeDeaths - p.AgeDeaths,
 		},
 	}
@@ -170,4 +177,29 @@ func (g *genomeLog) Emit(e ecosystem.Event) error {
 	}
 	g.seen[e.GenomeHash] = true
 	return g.enc.Encode(GenomeEntry{Tick: e.Tick, Hash: e.GenomeHash, Length: len(e.Genome.Code), Code: hex.EncodeToString(e.Genome.Encode())})
+}
+
+// Reward is one line of rewards.jsonl: a correct task answer paid from the
+// pool (docs/ARCH.md 22.7, item 5). Unpaid attempts are only counted in
+// metrics.jsonl; every attempt can be replayed from the seed.
+type Reward struct {
+	Tick       uint64   `json:"tick"`
+	Organism   uint64   `json:"organism"`
+	GenomeHash string   `json:"genome_hash"`
+	Family     string   `json:"family"`
+	Level      int      `json:"level"`
+	Params     []string `json:"params"`
+	Answer     []string `json:"answer"`
+	Reward     int64    `json:"reward"`
+}
+
+// rewardLog writes the reward events of the world to rewards.jsonl.
+type rewardLog struct{ enc *json.Encoder }
+
+func (r rewardLog) Emit(e ecosystem.Event) error {
+	if e.Kind != ecosystem.EventReward || e.Task == nil {
+		return nil
+	}
+	return r.enc.Encode(Reward{Tick: e.Tick, Organism: e.Organism, GenomeHash: e.GenomeHash, Family: e.Task.Family,
+		Level: e.Task.Level, Params: e.Task.Params, Answer: e.Task.Answer, Reward: e.Reward})
 }

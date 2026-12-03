@@ -10,6 +10,7 @@
 //	metrics.jsonl    state of the process at tick 0, every metrics_every ticks and at the stop
 //	candidates.jsonl new numbers that did not descend within the evaluator budget
 //	genomes.jsonl    every distinct genome of the run, written when first seen
+//	rewards.jsonl    every correct task answer paid from the pool
 //	summary.json     final counters
 package runner
 
@@ -167,6 +168,10 @@ func Run(ctx context.Context, cfg Config, dir string, opt Options) (Summary, err
 	if err != nil {
 		return sum, err
 	}
+	rewardsOut, err := outs.create(dir, "rewards.jsonl")
+	if err != nil {
+		return sum, err
+	}
 	metrics := &metricsLog{enc: json.NewEncoder(metricsOut)}
 
 	ev, err := evaluator.New(cfg.Evaluator, lf, now, prior)
@@ -174,7 +179,7 @@ func Run(ctx context.Context, cfg Config, dir string, opt Options) (Summary, err
 		return sum, err
 	}
 	sink := tee{[]ecosystem.EventSink{ecosystem.NewJSONLSink(events), candidateLog{json.NewEncoder(candidatesOut), cfg.Evaluator.Budget},
-		&genomeLog{json.NewEncoder(genomesOut), map[string]bool{}}}, opt.Observer}
+		&genomeLog{json.NewEncoder(genomesOut), map[string]bool{}}}, rewardLog{json.NewEncoder(rewardsOut)}, opt.Observer}
 	w, err := ecosystem.New(cfg.World, ev, sink)
 	if err != nil {
 		return sum, err
@@ -211,8 +216,8 @@ func Run(ctx context.Context, cfg Config, dir string, opt Options) (Summary, err
 			}
 		}
 		if opt.Progress != nil && opt.Every > 0 && s.Tick%opt.Every == 0 {
-			fmt.Fprintf(opt.Progress, "tick %d population %d births %d failed births %d deaths %d immigrants %d records %d\n",
-				s.Tick, s.Population, s.Births, s.FailedBirths, s.Deaths, s.Immigrants, s.Records)
+			fmt.Fprintf(opt.Progress, "tick %d population %d births %d failed births %d deaths %d immigrants %d records %d pool paid %d\n",
+				s.Tick, s.Population, s.Births, s.FailedBirths, s.Deaths, s.Immigrants, s.Records, s.PoolPaid)
 		}
 		if s.Population == 0 {
 			sum.Stopped = StopExtinct
@@ -247,14 +252,18 @@ func Run(ctx context.Context, cfg Config, dir string, opt Options) (Summary, err
 }
 
 // tee sends events to the run files (event log, candidates, genomes) and
-// then the observer (if any). An observer error is ignored: watching must not
-// stop the run.
+// then the observer (if any). Reward events, many per tick, go only to the
+// reward log. An observer error is ignored: watching must not stop the run.
 type tee struct {
-	files []ecosystem.EventSink
-	obs   Observer
+	files   []ecosystem.EventSink
+	rewards ecosystem.EventSink
+	obs     Observer
 }
 
 func (t tee) Emit(e ecosystem.Event) error {
+	if e.Kind == ecosystem.EventReward {
+		return t.rewards.Emit(e)
+	}
 	for _, f := range t.files {
 		if err := f.Emit(e); err != nil {
 			return err
