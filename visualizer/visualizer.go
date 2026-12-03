@@ -62,8 +62,11 @@ func Listen(addr string) (net.Listener, error) {
 	return net.Listen("tcp", addr)
 }
 
-// FieldConfig is the part of the world configuration the page needs.
+// FieldConfig is the part of the world configuration the page needs. The
+// field is a projection of the population slots (docs/ARCH.md 17.1, item 9):
+// slot s is drawn at column s mod width, row s div width.
 type FieldConfig struct {
+	Slots              int    `json:"slots"`
 	Width              int    `json:"width"`
 	Height             int    `json:"height"`
 	ReproduceThreshold int64  `json:"reproduce_threshold"`
@@ -73,7 +76,8 @@ type FieldConfig struct {
 }
 
 // Cell is one living organism on the field: [x, y, id, founder, energy,
-// generation]. Arrays keep the snapshot small.
+// generation], where (x, y) is the projection of its slot. Arrays keep the
+// snapshot small.
 type Cell [6]int64
 
 // Snapshot is the state shown on the page.
@@ -93,8 +97,7 @@ type Organism struct {
 	Generation uint64 `json:"generation"`
 	Born       uint64 `json:"born"`
 	Age        uint64 `json:"age"`
-	X          int    `json:"x"`
-	Y          int    `json:"y"`
+	Slot       int    `json:"slot"`
 	Energy     int64  `json:"energy"`
 	Records    int    `json:"records"`
 	GenomeHash string `json:"genome_hash"`
@@ -176,12 +179,23 @@ func (s *Server) newestFirst() []Record {
 	return out
 }
 
+// Projection returns the field size for n slots: the smallest square width
+// that holds them and as many rows as needed.
+func Projection(n int) (width, height int) {
+	width = 1
+	for width*width < n {
+		width++
+	}
+	return width, (n + width - 1) / width
+}
+
 // Observe takes a snapshot of the world.
 func (s *Server) Observe(w *ecosystem.World, niches int, stopped string) {
 	cfg := w.Config()
 	orgs := w.Organisms()
+	width, height := Projection(cfg.Slots)
 	snap := Snapshot{
-		Config: FieldConfig{Width: cfg.Width, Height: cfg.Height, ReproduceThreshold: cfg.ReproduceThreshold,
+		Config: FieldConfig{Slots: cfg.Slots, Width: width, Height: height, ReproduceThreshold: cfg.ReproduceThreshold,
 			MinPopulation: cfg.MinPopulation, MaxAge: cfg.MaxAge, Seed: cfg.Seed},
 		Stats:   w.Stats(),
 		Niches:  niches,
@@ -191,7 +205,7 @@ func (s *Server) Observe(w *ecosystem.World, niches int, stopped string) {
 	byID := make(map[uint64]ecosystem.Organism, len(orgs))
 	ages := make(map[uint64]uint64, len(orgs))
 	for i, o := range orgs {
-		snap.Cells[i] = Cell{int64(o.X), int64(o.Y), int64(o.ID), int64(o.Founder), o.Energy, int64(o.Generation)}
+		snap.Cells[i] = Cell{int64(o.Slot % width), int64(o.Slot / width), int64(o.ID), int64(o.Founder), o.Energy, int64(o.Generation)}
 		ages[o.ID] = o.Age() // the VM state is read here, in the world goroutine
 		o.State = nil        // and never by the handlers
 		byID[o.ID] = o
@@ -270,7 +284,7 @@ func (s *Server) handleOrganism(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, Organism{ID: o.ID, Parent: o.Parent, Founder: o.Founder, Generation: o.Generation, Born: o.Born,
-		Age: age, X: o.X, Y: o.Y, Energy: o.Energy, Records: o.Records, GenomeHash: o.GenomeHash,
+		Age: age, Slot: o.Slot, Energy: o.Energy, Records: o.Records, GenomeHash: o.GenomeHash,
 		GenomeLen: len(o.Genome.Code), Genome: o.Genome.String()})
 }
 

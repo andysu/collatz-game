@@ -26,7 +26,7 @@ var fixed = func() time.Time { return time.Date(2026, 12, 3, 12, 0, 0, 0, time.U
 func world(t *testing.T) (*ecosystem.World, *evaluator.Evaluator, *Server) {
 	t.Helper()
 	cfg := ecosystem.DefaultConfig
-	cfg.Width, cfg.Height, cfg.InitialPopulation, cfg.MinPopulation, cfg.MaxAge = 12, 10, 40, 10, 20
+	cfg.Slots, cfg.InitialPopulation, cfg.MinPopulation, cfg.MaxAge = 120, 40, 10, 20
 	ev, err := evaluator.New(evaluator.DefaultConfig, ledger.NewWriter(io.Discard, nil), fixed, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -127,6 +127,14 @@ func TestPageAndAssets(t *testing.T) {
 	}
 }
 
+func TestProjection(t *testing.T) {
+	for _, c := range []struct{ n, w, h int }{{1, 1, 1}, {2, 2, 1}, {4, 2, 2}, {5, 3, 2}, {120, 11, 11}, {1024, 32, 32}, {1025, 33, 32}} {
+		if w, h := Projection(c.n); w != c.w || h != c.h || w*h < c.n {
+			t.Errorf("Projection(%d) = %d×%d; want %d×%d", c.n, w, h, c.w, c.h)
+		}
+	}
+}
+
 func TestStateOrganismRecordsEvents(t *testing.T) {
 	w, ev, s := world(t)
 	step(t, w, ev, s, 30)
@@ -135,11 +143,11 @@ func TestStateOrganismRecordsEvents(t *testing.T) {
 	var snap Snapshot
 	get(t, base+"/api/state", &snap)
 	st := w.Stats()
-	if snap.Stats != st || len(snap.Cells) != st.Population || snap.Config.Width != 12 || snap.Niches != ev.Niches() {
+	if snap.Stats != st || len(snap.Cells) != st.Population || snap.Config.Slots != 120 || snap.Config.Width != 11 || snap.Config.Height != 11 || snap.Niches != ev.Niches() {
 		t.Fatalf("state %+v", snap.Stats)
 	}
 	for _, c := range snap.Cells {
-		o, ok := w.At(int(c[0]), int(c[1]))
+		o, ok := w.At(int(c[1])*snap.Config.Width + int(c[0]))
 		if !ok || int64(o.ID) != c[2] || int64(o.Founder) != c[3] || o.Energy != c[4] || int64(o.Generation) != c[5] {
 			t.Fatalf("cell %v does not match the world", c)
 		}
@@ -150,7 +158,7 @@ func TestStateOrganismRecordsEvents(t *testing.T) {
 	if res := get(t, fmt.Sprintf("%s/api/organism/%d", base, o.ID), &d); res.StatusCode != 200 {
 		t.Fatal(res.StatusCode)
 	}
-	if d.ID != o.ID || d.Energy != o.Energy || d.Age != o.Age() || d.Genome != o.Genome.String() || d.GenomeLen != len(o.Genome.Code) {
+	if d.ID != o.ID || d.Slot != o.Slot || d.Energy != o.Energy || d.Age != o.Age() || d.Genome != o.Genome.String() || d.GenomeLen != len(o.Genome.Code) {
 		t.Fatalf("organism %+v", d)
 	}
 	// The page shows the age as tick − born; check that this holds.

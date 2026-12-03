@@ -85,18 +85,37 @@ func pickKind(cfg Config, n int, rng *rand.Rand) Kind {
 }
 
 // Mutate returns a mutated copy of parent and the list of applied mutations.
-// The parent is not modified. At least one and at most cfg.MaxMutations
-// mutations are applied; after each one another follows with probability
-// cfg.ContinueProb. parent must be canonical for cfg.
+// The parent is not modified. The number of mutations is Poisson with mean
+// cfg.MutationRate, capped at cfg.MaxMutations (ARCH 11.7); with no mutation
+// the child is an exact copy and the list is empty. parent must be canonical
+// for cfg.
 func Mutate(parent Genome, cfg Config, rng *rand.Rand) (Genome, []Mutation) {
+	return mutateN(parent, cfg, rng, mutationCount(cfg, rng))
+}
+
+// mutationCount draws a Poisson number with mean cfg.MutationRate (Knuth's
+// product of uniforms), capped at cfg.MaxMutations.
+func mutationCount(cfg Config, rng *rand.Rand) int {
+	limit := math.Exp(-cfg.MutationRate)
+	n, p := 0, 1.0
+	for n < cfg.MaxMutations {
+		p *= rng.Float64()
+		if p <= limit {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+// mutateN applies exactly n mutations to a copy of parent.
+func mutateN(parent Genome, cfg Config, rng *rand.Rand, n int) (Genome, []Mutation) {
 	g := parent.Clone()
 	var log []Mutation
-	for {
+	for range n {
 		log = append(log, mutateOnce(&g, cfg, rng))
-		if len(log) >= cfg.MaxMutations || rng.Float64() >= cfg.ContinueProb {
-			return g, log
-		}
 	}
+	return g, log
 }
 
 func mutateOnce(g *Genome, cfg Config, rng *rand.Rand) Mutation {

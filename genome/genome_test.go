@@ -50,8 +50,9 @@ func TestConfigValidate(t *testing.T) {
 		"max below init":    mod(func(c *Config) { c.MaxLen = c.InitMaxLen - 1 }),
 		"negative imm":      mod(func(c *Config) { c.ImmRange = -1 }),
 		"dup len 0":         mod(func(c *Config) { c.MaxDupLen = 0 }),
-		"continue 1":        mod(func(c *Config) { c.ContinueProb = 1 }),
-		"continue negative": mod(func(c *Config) { c.ContinueProb = -0.1 }),
+		"rate too big":      mod(func(c *Config) { c.MutationRate = MaxMutationRate + 1 }),
+		"rate negative":     mod(func(c *Config) { c.MutationRate = -0.1 }),
+		"rate NaN":          mod(func(c *Config) { c.MutationRate = math.NaN() }),
 		"max mutations 0":   mod(func(c *Config) { c.MaxMutations = 0 }),
 		"imm range too big": mod(func(c *Config) { c.ImmRange = MaxImmRange + 1 }),
 		"imm range max int": mod(func(c *Config) { c.ImmRange = math.MaxInt64 }),
@@ -160,7 +161,7 @@ func TestMutateKeepsParentAndStaysCanonical(t *testing.T) {
 	configs := map[string]Config{
 		"default": DefaultConfig,
 		// Tight bounds force the length limits and fallbacks constantly.
-		"tight": {MinLen: 2, InitMaxLen: 3, MaxLen: 4, ImmRange: 3, MaxDupLen: 8, ContinueProb: 0.7, MaxMutations: 5,
+		"tight": {MinLen: 2, InitMaxLen: 3, MaxLen: 4, ImmRange: 3, MaxDupLen: 8, MutationRate: 2, MaxMutations: 5,
 			Weights: Weights{Point: 1, Operand: 1, Constant: 1, Insert: 3, Delete: 3, Duplicate: 3}},
 	}
 	for name, cfg := range configs {
@@ -175,7 +176,7 @@ func TestMutateKeepsParentAndStaysCanonical(t *testing.T) {
 			if err := child.Validate(cfg); err != nil {
 				t.Fatalf("%s step %d: %v", name, i, err)
 			}
-			if len(log) < 1 || len(log) > cfg.MaxMutations {
+			if len(log) > cfg.MaxMutations {
 				t.Fatalf("%s: %d mutations", name, len(log))
 			}
 			g = child
@@ -196,9 +197,8 @@ func singleMutation(t *testing.T, k Kind, g Genome) (Genome, Mutation) {
 	t.Helper()
 	cfg := DefaultConfig
 	cfg.Weights = only(k)
-	cfg.ContinueProb = 0
 	cfg.MinLen = 1 // random genomes may be at DefaultConfig.MinLen; keep delete applicable
-	child, log := Mutate(g, cfg, rng(uint64(len(k))*31+uint64(len(g.Code))))
+	child, log := mutateN(g, cfg, rng(uint64(len(k))*31+uint64(len(g.Code))), 1)
 	if len(log) != 1 || log[0].Kind != k {
 		t.Fatalf("log %+v; want one %s", log, k)
 	}
@@ -276,7 +276,6 @@ func containsSeq(code, seg []vm.Instr) bool {
 
 func TestKindDistribution(t *testing.T) {
 	cfg := DefaultConfig
-	cfg.ContinueProb = 0
 	cfg.MinLen, cfg.InitMaxLen, cfg.MaxLen = 100, 100, 1000
 	g := Random(cfg, rng(9))
 	cfg.MinLen = 10 // length 100 is now far from both limits, so every kind applies
@@ -284,7 +283,7 @@ func TestKindDistribution(t *testing.T) {
 	const samples = 120_000
 	counts := map[Kind]int{}
 	for i := 0; i < samples; i++ {
-		_, log := Mutate(g, cfg, r)
+		_, log := mutateN(g, cfg, r, 1)
 		counts[log[0].Kind]++
 	}
 	total := 0.0
@@ -327,7 +326,6 @@ func TestLargestValidConfigDoesNotPanic(t *testing.T) {
 func TestConstantStepSaturates(t *testing.T) {
 	cfg := DefaultConfig
 	cfg.Weights = only(Constant)
-	cfg.ContinueProb = 0
 	cfg.ImmRange = 0 // a "new value" draw gives 0, a step stays near the bound
 	g := Genome{Code: make([]vm.Instr, cfg.MinLen)}
 	r := rng(16)
@@ -338,7 +336,7 @@ func TestConstantStepSaturates(t *testing.T) {
 				g.Code[j].Imm = math.MinInt64
 			}
 		}
-		c, log := Mutate(g, cfg, r)
+		c, log := mutateN(g, cfg, r, 1)
 		got, was := c.Code[log[0].Pos].Imm, g.Code[log[0].Pos].Imm
 		if got != 0 && (got > was && was == math.MaxInt64 || got < was && was == math.MinInt64 || absDiff(got, was) > 8) {
 			t.Fatalf("Imm %d -> %d wrapped around", was, got)
@@ -355,9 +353,8 @@ func absDiff(a, b int64) uint64 {
 
 func TestDistributionAmongApplicableKinds(t *testing.T) {
 	// At max length insert and duplicate are excluded; the remaining weights
-	// are renormalized: point .25, operand .2, constant .2, delete .1 of .75.
+	// are renormalized: point .2, operand .2, constant .2, delete .2 of .8.
 	cfg := DefaultConfig
-	cfg.ContinueProb = 0
 	cfg.MinLen, cfg.InitMaxLen, cfg.MaxLen = 10, 50, 50
 	g := Random(cfg, rng(17))
 	for len(g.Code) < cfg.MaxLen {
@@ -367,10 +364,10 @@ func TestDistributionAmongApplicableKinds(t *testing.T) {
 	const samples = 100_000
 	counts := map[Kind]int{}
 	for i := 0; i < samples; i++ {
-		_, log := Mutate(g, cfg, r)
+		_, log := mutateN(g, cfg, r, 1)
 		counts[log[0].Kind]++
 	}
-	want := map[Kind]float64{Point: .25 / .75, Operand: .2 / .75, Constant: .2 / .75, Delete: .1 / .75}
+	want := map[Kind]float64{Point: .25, Operand: .25, Constant: .25, Delete: .25}
 	for _, k := range kinds {
 		if got := float64(counts[k]) / samples; math.Abs(got-want[k]) > 0.01 {
 			t.Errorf("%s: frequency %.4f; want %.4f", k, got, want[k])
@@ -381,18 +378,17 @@ func TestDistributionAmongApplicableKinds(t *testing.T) {
 func TestLengthLimitsAndFallback(t *testing.T) {
 	cfg := DefaultConfig
 	cfg.MinLen, cfg.InitMaxLen, cfg.MaxLen = 5, 5, 5
-	cfg.ContinueProb = 0
 	g := Random(cfg, rng(11))
 	r := rng(12)
 	for i := 0; i < 5000; i++ {
-		_, log := Mutate(g, cfg, r)
+		_, log := mutateN(g, cfg, r, 1)
 		if k := log[0].Kind; k == Insert || k == Duplicate || k == Delete {
 			t.Fatalf("%s applied at fixed length", k)
 		}
 	}
 	cfg.Weights = Weights{Insert: 1, Delete: 1, Duplicate: 1} // nothing applicable
 	for i := 0; i < 100; i++ {
-		c, log := Mutate(g, cfg, r)
+		c, log := mutateN(g, cfg, r, 1)
 		if log[0].Kind != Point || len(c.Code) != 5 {
 			t.Fatalf("fallback: %+v", log)
 		}
@@ -403,21 +399,35 @@ func TestMutationCount(t *testing.T) {
 	g := Random(DefaultConfig, rng(13))
 	r := rng(14)
 	const samples = 50_000
-	sum := 0
+	sum, clones := 0, 0
 	for i := 0; i < samples; i++ {
-		_, log := Mutate(g, DefaultConfig, r)
+		c, log := Mutate(g, DefaultConfig, r)
 		sum += len(log)
+		if len(log) == 0 {
+			clones++
+			if c.Hash() != g.Hash() {
+				t.Fatal("child without mutations differs from the parent")
+			}
+		}
 	}
-	// Geometric with p = 0.5 (capped at 16): mean is very close to 2.
-	if mean := float64(sum) / samples; math.Abs(mean-2) > 0.05 {
-		t.Errorf("mean mutations %.3f; want about 2", mean)
+	// Poisson with mean 1 (the cap 16 is practically never reached):
+	// mean 1, share of exact copies e^-1 = 0.368.
+	if mean := float64(sum) / samples; math.Abs(mean-1) > 0.02 {
+		t.Errorf("mean mutations %.3f; want about 1", mean)
+	}
+	if share := float64(clones) / samples; math.Abs(share-math.Exp(-1)) > 0.01 {
+		t.Errorf("share of exact copies %.3f; want about 0.368", share)
 	}
 	cfg := DefaultConfig
-	cfg.ContinueProb, cfg.MaxMutations = 0.99, 3
+	cfg.MutationRate, cfg.MaxMutations = MaxMutationRate, 3
 	for i := 0; i < 1000; i++ {
 		if _, log := Mutate(g, cfg, r); len(log) > 3 {
 			t.Fatalf("%d mutations; cap is 3", len(log))
 		}
+	}
+	cfg.MutationRate = 0
+	if _, log := Mutate(g, cfg, r); len(log) != 0 {
+		t.Fatal("rate 0 must give exact copies")
 	}
 	if !strings.Contains(g.String(), "\n") {
 		t.Fatal("empty disassembly")

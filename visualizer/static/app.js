@@ -67,12 +67,12 @@ function draw() {
   ctx.fillStyle = cssVar("--card");
   ctx.fillRect(0, 0, W, H);
   if (!snap) return;
-  const { width, height } = snap.config;
+  const { width, height, slots } = snap.config;
   const cw = W / width, ch = H / height;
   const gap = Math.min(cw, ch) >= 8 ? Math.max(1, Math.round((window.devicePixelRatio || 1))) : 0;
   ctx.fillStyle = cssVar("--empty");
   for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
+    for (let x = 0; x < width && y * width + x < slots; x++) { // the last row may be partly unused
       ctx.fillRect(Math.round(x * cw), Math.round(y * ch), Math.ceil(cw) - gap, Math.ceil(ch) - gap);
     }
   }
@@ -111,15 +111,17 @@ function draw() {
 
 function describeField() {
   if (!snap) return;
-  let label = `Поле ${snap.config.width}×${snap.config.height}, організмів: ${fmt.format(snap.cells.length)}.`;
-  if (selected) label += ` Вибрано клітинку (${selected.x}, ${selected.y}).`;
+  let label = `Поле ${snap.config.width}×${snap.config.height} — проєкція ${fmt.format(snap.config.slots)} місць популяції, організмів: ${fmt.format(snap.cells.length)}.`;
+  if (selected) label += ` Вибрано місце ${selected.y * snap.config.width + selected.x}.`;
   canvas.setAttribute("aria-label", label);
 }
 
 function select(x, y) {
   if (!snap) return;
-  const { width, height } = snap.config;
-  selected = { x: ((x % width) + width) % width, y: ((y % height) + height) % height };
+  const { width, height, slots } = snap.config;
+  const s = { x: ((x % width) + width) % width, y: ((y % height) + height) % height };
+  if (s.y * width + s.x >= slots) return; // no such slot in the projection
+  selected = s;
   draw();
   describeField();
   updateDetail(true);
@@ -162,7 +164,7 @@ async function updateDetail(force) {
   if (!cell) {
     if (force || detailID !== 0) {
       detailID = 0;
-      box.innerHTML = `<p class="muted">Клітинка (${selected.x}, ${selected.y}) порожня.</p>`;
+      box.innerHTML = `<p class="muted">Місце ${selected.y * snap.config.width + selected.x} порожнє.</p>`;
     }
     return;
   }
@@ -193,7 +195,7 @@ async function updateDetail(force) {
     row("Покоління", fmt.format(o.generation)) +
     row("Народився", `тік ${fmt.format(o.born)}`) +
     row("Вік", `<span id="d-age" data-born="${o.born}">${ticks(o.age)}</span>`) +
-    row("Позиція", `(${o.x}, ${o.y})`) +
+    row("Місце", fmt.format(o.slot)) +
     row("Енергія", `<span id="d-energy">${fmt.format(o.energy)}</span>`) +
     row("Рекорди", fmt.format(o.records)) +
     row("Геном", `${fmt.format(o.genome_len)} інструкцій, ${esc(o.genome_hash.slice(0, 12))}…`) +
@@ -224,10 +226,11 @@ function shortNumber(s) {
 function eventText(e) {
   const o = `o${e.organism}`;
   switch (e.kind) {
-    case "found": return ["засновник", `${o} у (${e.x}, ${e.y})`];
-    case "immigrate": return ["іммігрант", `${o} у (${e.x}, ${e.y})`];
+    case "found": return ["засновник", `${o} на місці ${e.slot}`];
+    case "immigrate": return ["іммігрант", `${o} на місці ${e.slot}`];
     case "birth": return ["народження", `${o} від o${e.parent}, покоління ${e.generation}, мутацій ${(e.mutations || []).length}`];
-    case "death": return ["загибель", `${o}, причина: ${deathCause[e.cause] || e.cause}, вік ${fmt.format(e.age || 0)}`];
+    case "death": return ["загибель", `${o}, причина: ${deathCause[e.cause] || e.cause}, вік ${fmt.format(e.age || 0)}` +
+      (e.life ? `, нащадків ${fmt.format(e.life.children)}, рекордів ${fmt.format(e.life.records)}` : "")];
     case "record": return ["рекорд", `${o}: ${e.record.metric} = ${e.record.value}`];
     case "candidate": return ["кандидат", `${o}: ${shortNumber(e.number)} не спустилося нижче себе за бюджет кроків`];
     default: return [e.kind, o];

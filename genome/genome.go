@@ -28,6 +28,9 @@ const FormatVersion = 1
 const (
 	MaxImmRange  = 1 << 40
 	MaxGenomeLen = 1 << 16
+	// MaxMutationRate bounds the Poisson mean; Knuth's sampler stays exact
+	// well beyond it.
+	MaxMutationRate = 16
 )
 
 const instrSize = 12 // op, a, b, c, imm (int64 little-endian)
@@ -68,7 +71,7 @@ type Config struct {
 	MaxLen       int     `json:"max_len"`       // hard length limit for mutation
 	ImmRange     int64   `json:"imm_range"`     // random immediates are drawn from [-ImmRange, ImmRange]
 	MaxDupLen    int     `json:"max_dup_len"`   // longest duplicated segment
-	ContinueProb float64 `json:"continue_prob"` // after each mutation, another follows with this probability
+	MutationRate float64 `json:"mutation_rate"` // mean of the Poisson number of mutations per child (ARCH 11.7)
 	MaxMutations int     `json:"max_mutations"` // cap on mutations per child
 	Weights      Weights `json:"weights"`
 }
@@ -80,9 +83,9 @@ var DefaultConfig = Config{
 	MaxLen:       256,
 	ImmRange:     64,
 	MaxDupLen:    8,
-	ContinueProb: 0.5,
+	MutationRate: 1,
 	MaxMutations: 16,
-	Weights:      Weights{Point: 0.25, Operand: 0.2, Constant: 0.2, Insert: 0.15, Delete: 0.1, Duplicate: 0.1},
+	Weights:      Weights{Point: 0.2, Operand: 0.2, Constant: 0.2, Insert: 0.12, Delete: 0.2, Duplicate: 0.08},
 }
 
 // Validate checks the configuration.
@@ -107,8 +110,8 @@ func (c Config) Validate() error {
 		return fmt.Errorf("%w: imm_range must be in [0, %d]", ErrInvalidConfig, MaxImmRange)
 	case c.MaxDupLen < 1:
 		return fmt.Errorf("%w: max_dup_len < 1", ErrInvalidConfig)
-	case !(c.ContinueProb >= 0 && c.ContinueProb < 1):
-		return fmt.Errorf("%w: continue_prob must be in [0, 1)", ErrInvalidConfig)
+	case !(c.MutationRate >= 0 && c.MutationRate <= MaxMutationRate):
+		return fmt.Errorf("%w: mutation_rate must be in [0, %d]", ErrInvalidConfig, MaxMutationRate)
 	case c.MaxMutations < 1:
 		return fmt.Errorf("%w: max_mutations < 1", ErrInvalidConfig)
 	}

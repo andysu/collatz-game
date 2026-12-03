@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math/big"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/andysu/collatz-game/collatz"
 	"github.com/andysu/collatz-game/ecosystem"
+	"github.com/andysu/collatz-game/genome"
 	"github.com/andysu/collatz-game/ledger"
 )
 
@@ -23,18 +25,18 @@ var fixed = func() time.Time { return time.Date(2026, 12, 3, 12, 0, 0, 0, time.U
 func shortConfig() Config {
 	c := DefaultConfig
 	c.Ticks = 40
-	c.World.Width, c.World.Height, c.World.InitialPopulation, c.World.MinPopulation = 12, 10, 40, 10
+	c.World.Slots, c.World.InitialPopulation, c.World.MinPopulation = 120, 40, 10
 	c.World.MaxAge = 15 // turnover, so immigrants appear within the run
 	return c
 }
 
 func TestLoadConfig(t *testing.T) {
-	c, err := LoadConfig(strings.NewReader(`{"ticks": 5, "world": {"width": 8, "vm": {"fuel": 777}}}`))
+	c, err := LoadConfig(strings.NewReader(`{"ticks": 5, "world": {"slots": 300, "vm": {"fuel": 777}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := DefaultConfig
-	want.Ticks, want.World.Width, want.World.VM.Fuel = 5, 8, 777
+	want.Ticks, want.World.Slots, want.World.VM.Fuel = 5, 300, 777
 	if c != want {
 		t.Fatalf("got %+v\nwant %+v", c, want)
 	}
@@ -48,13 +50,13 @@ func TestLoadConfig(t *testing.T) {
 	}
 
 	for name, in := range map[string]string{
-		"unknown field":     `{"world": {"widht": 8}}`,
+		"unknown field":     `{"world": {"width": 8}}`,
 		"wrong type":        `{"ticks": "many"}`,
 		"trailing data":     `{"ticks": 5} {"ticks": 6}`,
 		"not an object":     `[1]`,
 		"empty":             ``,
 		"zero ticks":        `{"ticks": 0}`,
-		"bad world":         `{"world": {"neighbourhood": "hex"}}`,
+		"bad world":         `{"world": {"child_share": 1}}`,
 		"min over initial":  `{"world": {"initial_population": 10, "min_population": 11}}`,
 		"bad genome":        `{"world": {"genome": {"min_len": 0}}}`,
 		"bad evaluator":     `{"evaluator": {"budget": 0}}`,
@@ -128,6 +130,7 @@ func TestRunWritesResults(t *testing.T) {
 	ef, _ := os.Open(filepath.Join(dir, "events.jsonl"))
 	defer ef.Close()
 	kinds := map[string]uint64{}
+	genomeHashes := map[string]bool{}
 	sc := bufio.NewScanner(ef)
 	for sc.Scan() {
 		var e ecosystem.Event
@@ -137,6 +140,9 @@ func TestRunWritesResults(t *testing.T) {
 			t.Fatal(err)
 		}
 		kinds[e.Kind]++
+		if e.Kind == ecosystem.EventFound || e.Kind == ecosystem.EventImmigrate || e.Kind == ecosystem.EventBirth {
+			genomeHashes[e.GenomeHash] = true
+		}
 	}
 	s := sum.Stats
 	if kinds[ecosystem.EventFound] != 40 || kinds[ecosystem.EventImmigrate] != s.Immigrants ||
@@ -164,7 +170,18 @@ func TestRunWritesResults(t *testing.T) {
 		total.Costs += w.Costs
 		total.Immigration += w.Immigration
 		total.Dissipated += w.Dissipated
-		if i > 0 && m.AliveEnergy-lines[i-1].AliveEnergy != w.Immigration+w.Rewards-w.Costs-w.Dissipated {
+		total.Overflow += w.Overflow
+		total.ComputeCosts += w.ComputeCosts
+		total.UpkeepCosts += w.UpkeepCosts
+		total.MemoryCosts += w.MemoryCosts
+		total.VerifyCosts += w.VerifyCosts
+		total.ReproductionCosts += w.ReproductionCosts
+		total.FailedBirths += w.FailedBirths
+		total.AgeDeaths += w.AgeDeaths
+		if w.Costs != w.ComputeCosts+w.UpkeepCosts+w.MemoryCosts+w.VerifyCosts+w.ReproductionCosts {
+			t.Fatalf("line %d: cost components do not add up: %+v", i, w)
+		}
+		if i > 0 && m.AliveEnergy-lines[i-1].AliveEnergy != w.Immigration+w.Rewards-w.Costs-w.Dissipated-w.Overflow {
 			t.Fatalf("line %d: energy balance does not hold: %+v", i, m)
 		}
 	}
@@ -174,7 +191,9 @@ func TestRunWritesResults(t *testing.T) {
 	}
 	want := Window{Births: s.Births, Deaths: s.Deaths, Immigrants: s.Immigrants, Submissions: s.Submissions,
 		NewNumbers: s.NewNumbers, Candidates: s.Candidates, Records: s.Records, Rewards: s.Rewards, Costs: s.Costs,
-		Immigration: s.Immigration, Dissipated: s.Dissipated}
+		Immigration: s.Immigration, Dissipated: s.Dissipated, Overflow: s.Overflow, ComputeCosts: s.ComputeCosts,
+		UpkeepCosts: s.UpkeepCosts, MemoryCosts: s.MemoryCosts, VerifyCosts: s.VerifyCosts,
+		ReproductionCosts: s.ReproductionCosts, FailedBirths: s.FailedBirths, AgeDeaths: s.AgeDeaths}
 	total.Ticks = 0
 	if total != want {
 		t.Fatalf("windows add up to %+v, stats %+v", total, want)
@@ -187,6 +206,25 @@ func TestRunWritesResults(t *testing.T) {
 	}
 	if c := readCandidates(t, dir); uint64(len(c)) != s.Candidates || kinds[ecosystem.EventCandidate] != s.Candidates {
 		t.Fatalf("%d candidates, %d events, stats %d", len(c), kinds[ecosystem.EventCandidate], s.Candidates)
+	}
+
+	// genomes.jsonl holds every genome of the event log once, decodable.
+	hashes := map[string]bool{}
+	for _, g := range readLines[GenomeEntry](t, filepath.Join(dir, "genomes.jsonl")) {
+		raw, err := hex.DecodeString(g.Code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dec, err := genome.Decode(raw)
+		if err != nil || dec.Hash() != g.Hash || len(dec.Code) != g.Length || hashes[g.Hash] {
+			t.Fatalf("genome entry %+v: %v", g, err)
+		}
+		hashes[g.Hash] = true
+	}
+	for h := range genomeHashes {
+		if !hashes[h] {
+			t.Fatalf("genome %s of the event log is not archived", h)
+		}
 	}
 
 	// The same directory cannot be reused.
@@ -204,7 +242,7 @@ func TestRunIsDeterministic(t *testing.T) {
 			t.Fatal(err)
 		}
 		var all []byte
-		for _, name := range []string{"events.jsonl", "metrics.jsonl", "candidates.jsonl", "summary.json"} {
+		for _, name := range []string{"events.jsonl", "metrics.jsonl", "candidates.jsonl", "genomes.jsonl", "summary.json"} {
 			b, _ := os.ReadFile(filepath.Join(dir, name))
 			b = bytes.ReplaceAll(b, []byte(dir), nil) // summary.json holds the directory
 			all = append(all, b...)

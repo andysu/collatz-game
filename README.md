@@ -8,7 +8,7 @@
 
 ### Стан
 
-Реалізовано фазу 0 (математичне ядро та журнал відкриттів) і фазу 1 (перший живий світ: віртуальна машина організмів, геноми з мутаціями, довірений оцінювач, екосистема, запуск без інтерфейсу `cmd/cal` і веб-спостерігач). Фаза 2 (еволюція та вимір прогресу): готовий ряд метрик стану процесу й список кандидатів; решту фази призупинено. Фаза 3 — перехід на архітектуру CAL v1: [docs/ARCH.md](docs/ARCH.md) (архітектура), [docs/TRY.md](docs/TRY.md) (початкові дослідницькі напрями й алгоритми-засновники); закони першої версії погоджуються по одному. Початкова концепція, за якою зроблено фази 0–2, — [HANDOFF.md](HANDOFF.md) (історичний документ); план робіт — [TODO.md](TODO.md).
+Реалізовано фазу 0 (математичне ядро та журнал відкриттів) і фазу 1 (перший живий світ: віртуальна машина організмів, геноми з мутаціями, довірений оцінювач, екосистема, запуск без інтерфейсу `cmd/cal` і веб-спостерігач). Фаза 2 (еволюція та вимір прогресу): готовий ряд метрик стану процесу й список кандидатів; решту фази призупинено. Фаза 3 — перехід на архітектуру CAL v1: [docs/ARCH.md](docs/ARCH.md) (архітектура), [docs/TRY.md](docs/TRY.md) (початкові дослідницькі напрями й алгоритми-засновники); закони першої версії погоджено; реалізовано місця популяції, двофазний тік, життєвий цикл і економіку (пункт 8.8). Початкова концепція, за якою зроблено фази 0–2, — [HANDOFF.md](HANDOFF.md) (історичний документ); план робіт — [TODO.md](TODO.md).
 
 ### Вимоги
 
@@ -93,7 +93,7 @@ go test ./...
 | `String()` | Дизасемблер, одна інструкція на рядок |
 | `Validate(cfg)`, `Config.Validate()` | Перевірка канонічності геному й узгодженості конфігурації |
 
-Види мутацій: `point` (опкод), `operand` (регістр), `constant` (крок ±1..8 або нове значення), `insert`, `delete`, `duplicate` (фрагмент до `MaxDupLen`). Вид обирається пропорційно вагам серед застосовних (на `MaxLen` немає вставки й дублювання, на `MinLen` — видалення). Перша мутація обов'язкова, кожна наступна — з імовірністю `ContinueProb`, не більше `MaxMutations`. Значення за замовчуванням — `DefaultConfig`.
+Види мутацій: `point` (опкод), `operand` (регістр), `constant` (крок ±1..8 або нове значення), `insert`, `delete`, `duplicate` (фрагмент до `MaxDupLen`). Вид обирається пропорційно вагам серед застосовних (на `MaxLen` немає вставки й дублювання, на `MinLen` — видалення). Кількість мутацій нащадка має розподіл Пуассона із середнім `MutationRate` (за замовчуванням 1, не більше `MaxMutations`), тож близько 37 % нащадків — точні копії. Ваги за замовчуванням: `point`, `operand`, `constant`, `delete` по 0.2, `insert` 0.12, `duplicate` 0.08 (зростання й скорочення довжини врівноважені). Значення за замовчуванням — `DefaultConfig`.
 
 ### Пакет `evaluator`
 
@@ -115,30 +115,37 @@ go test ./...
 
 ### Пакет `ecosystem`
 
-Світ CAL (HANDOFF.md, розд. 4, 5, 7): тороїдальне поле, у кожній клітинці не більше одного організму.
+Світ CAL (`docs/ARCH.md` 12.6, 14.5, 17.1, 28.0): популяція з не більше ніж `slots` місць. Місце — лише номер у популяції: геометрії немає, і на життя воно не впливає (поле спостерігача — проєкція номерів місць).
 
-- `New(cfg, evaluator, events)` розміщує `InitialPopulation` випадкових засновників у випадкових клітинках. `Step()` виконує один тік, `Stats()`, `Organisms()`, `At(x, y)` і `StateHash()` дають стан світу.
-- Тік: організми, живі на початку тіку, діють за зростанням ID. Кожен сплачує утримання, виконує геном у VM (паливо не більше за енергію), його подані числа оцінює `evaluator`, поки є енергія. Загибель — енергія 0 або вік `MaxAge`. При енергії ≥ `ReproduceThreshold` нащадок з мутованим геномом і половиною енергії з'являється у випадковій вільній сусідній клітинці (`moore` — 8 сусідів, `von_neumann` — 4).
-- Іммігранти: якщо наприкінці тіку популяція менша за `MinPopulation`, у випадкові вільні клітинки додаються нові випадкові засновники з `InitialEnergy` (0 вимикає).
-- Енергія не стає від'ємною, а баланс точний: енергія живих = початкова + іммігранти + нагороди − витрати − енергія загиблих.
+- `New(cfg, evaluator, events)` розміщує `InitialPopulation` випадкових засновників на випадкових місцях. `Step()` виконує один тік, `Stats()`, `Organisms()`, `At(slot)` і `StateHash()` дають стан світу.
+- Тік має дві фази. *Виконання*: кожен організм, живий на початку тіку, сплачує утримання (`upkeep` + `genome_upkeep` × довжина геному + `memory_upkeep` за кожні 64 біти постійної пам'яті, пропорційно бітам) і виконує геном у VM (паливо не більше за енергію); запуск залежить лише від стану самого організму, тож порядок запусків не впливає на результат. *Фіксація* за зростанням ID: подані числа оцінює `evaluator`, поки є енергія (оцінку оплачує той, хто подає; однаковий рекорд дістається меншому ID); потім загибелі (енергія 0 або вік `max_age`); потім народження; наприкінці енергія понад `energy_cap` × `reproduce_threshold` розсіюється.
+- Народження: при енергії ≥ `reproduce_threshold` батько платить `birth_cost` + `copy_cost` × довжина геному, нащадок отримує частку `child_share` решти й з'являється на випадковому вільному місці. Без вільного місця народження не відбувається, батько нічого не платить, подія рахується в `failed_births`. Мутації нащадка залежать лише від seed світу, ID батька й номера народження.
+- Іммігранти лише для тестів: якщо наприкінці тіку популяція менша за `MinPopulation`, на випадкові вільні місця додаються нові випадкові засновники з `InitialEnergy` (за замовчуванням 0 — вимкнено; нові організми виникають лише через народження).
+- Енергія не стає від'ємною, а баланс точний: енергія живих = початкова + іммігранти + нагороди − витрати − енергія загиблих − переповнення; витрати = обчислення + утримання + пам'ять + оцінка + народження (окремі лічильники в `Stats`).
 - Однакові конфігурація, seed і стан оцінювача дають однакову послідовність станів; `StateHash` — SHA-256 стану світу без рекордів оцінювача (вони відновлюються з журналу відкриттів).
-- Журнал подій JSON Lines (`NewJSONLSink`), окремий від журналу відкриттів: `found`, `immigrate`, `birth` (зі списком мутацій), `death` (причина `energy` або `age`), `record` (посилання на запис журналу відкриттів), `candidate` (нове число, що не спустилося за бюджет оцінювача; поле `number`). Кожен родовід веде до засновника або іммігранта.
-- Лічильники стану процесу в `Stats`: подання (`submissions`), нові непарні числа (`new_numbers`), кандидати (`candidates`), найбільша бітова довжина поданого непарного числа, тік останнього рекорду. «Нове» — не серед `seen_capacity` останніх різних поданих чисел. Найстаріші забуваються, тож число, подане знову після витіснення, рахується новим (і кандидат може повторитися). Зберігаються 64-бітні хеші: нове число помилково вважається баченим з імовірністю порядку N·k/2^64 за запуск (k — ємність, N — кількість нових чисел; ≈6·10^-5 для k = 2^20, N = 2^30). В організмі — кількість його подань (`Submitted`) і позначка іммігранта (`Immigrant`).
+- Журнал подій JSON Lines (`NewJSONLSink`), окремий від журналу відкриттів: `found`, `immigrate`, `birth` (зі списком мутацій; порожній для точної копії), `death` (причина `energy` або `age` і підсумки життя `life`: народження, рекорди, подання, зароблена енергія, нащадки), `record` (посилання на запис журналу відкриттів), `candidate` (нове число, що не спустилося за бюджет оцінювача; поле `number`). Кожен родовід веде до засновника або іммігранта.
+- Лічильники стану процесу в `Stats`: подання (`submissions`), нові непарні числа (`new_numbers`), кандидати (`candidates`), найбільша бітова довжина поданого непарного числа, тік останнього рекорду, невдалі народження, загибелі від віку. «Нове» — не серед `seen_capacity` останніх різних поданих чисел. Найстаріші забуваються, тож число, подане знову після витіснення, рахується новим (і кандидат може повторитися). Зберігаються 64-бітні хеші: нове число помилково вважається баченим з імовірністю порядку N·k/2^64 за запуск (k — ємність, N — кількість нових чисел; ≈6·10^-5 для k = 2^20, N = 2^30). В організмі — кількість його подань (`Submitted`), зароблена енергія (`Earned`), кількість нащадків (`Children`) і позначка іммігранта (`Immigrant`).
 
 | Параметр | За замовчуванням |
 |---|---|
-| `width` × `height` | 32 × 32 |
-| `neighbourhood` | `moore` |
+| `slots` | 1 024 |
 | `initial_population` | 256 |
-| `min_population` | 64 |
+| `min_population` | 0 (іммігрантів немає) |
 | `initial_energy` | 50 000 |
 | `upkeep` | 50 за тік |
+| `genome_upkeep` | 1 за інструкцію за тік |
+| `memory_upkeep` | 1 за 64 біти за тік |
 | `reproduce_threshold` | 100 000 |
+| `birth_cost` + `copy_cost` | 1 000 + 10 за інструкцію |
+| `child_share` | 0.5 |
+| `energy_cap` | 4 пороги розмноження |
 | `max_age` | 1 000 тіків |
 | `seen_capacity` | 1 048 576 чисел (не більше 2^22) |
 | `vm` | паливо 10 000, кроки 10 000, 4 096 біт, 4 подання, 8 комірок пам'яті |
 
-Запуски на 5000 тіків (значення за замовчуванням і ще 9 наборів нагород, порогів, утримання, віку й ширини ніш): популяція тримається на 64 переважно завдяки іммігрантам, нащадки є лише на початку (до кінця запуску живих нащадків не лишається), нові рекорди припиняються приблизно до 1000-го тіку. Зміна чисел цього не виправляє — потрібна інша модель нагород.
+Економічні значення — точки відліку для калібрування. Поки немає завдань (пункт 8.9), єдиний дохід — нагороди за рекорди. Запуск на значеннях за замовчуванням (seed 1): популяція з випадкових засновників вимирає на 1052-му тіку; 9 народжень, 122 рекорди, усі від однієї родини.
+
+Попередня модель (тороїдальне поле з іммігрантами, до пункту 8.8): у запусках на 5000 тіків популяція трималася на 64 переважно завдяки іммігрантам, нові рекорди припинялися приблизно до 1000-го тіку.
 
 ### Запуск (`cmd/cal`, пакет `runner`)
 
@@ -148,12 +155,12 @@ go run ./cmd/cal -ticks 5000
 
 - `-config файл.json` — конфігурація; у файлі досить указати лише змінені значення, решта береться за замовчуванням. Невідомі поля, зайві дані й некоректні значення відхиляються. `-print-config` виводить повну конфігурацію (зручно як шаблон).
 - `-serve 127.0.0.1:порт` вмикає веб-спостерігач (див. нижче). `-ticks N`, `-seed S` перекривають значення з конфігурації; `-every N` — рядок прогресу кожні N тіків (0 — без прогресу); `-runs тека` — куди писати результати (за замовчуванням `runs`).
-- Результати: `runs/<seed>-<UTC-час>/` (при збігу назви — суфікс `-2`, `-3`, …): `config.json` (фактична конфігурація), `ledger.jsonl` і `ledger.jsonl.head` (журнал відкриттів з якорем), `events.jsonl` (журнал подій), `metrics.jsonl` (стан процесу), `candidates.jsonl` (кандидати), `summary.json` (підсумок: причина зупинки, лічильники, родини, найбільше покоління, ніші). Тека `runs/` не потрапляє в Git.
-- `metrics.jsonl` — рядок на тіку 0, кожні `metrics_every` тіків (за замовчуванням 100; 0 — лише тік 0 і зупинка) і при зупинці: популяція, родини, найбільше покоління, живі засновники, іммігранти й організми, що подавали числа, енергія, рекорди, ніші, кандидати, найбільша бітова довжина, тіків від останнього рекорду; у `window` — що сталося з попереднього рядка (народження, загибелі, іммігранти, подання, нові числа, кандидати, рекорди, нагороди, витрати, енергія іммігрантів і загиблих; зміна `alive_energy` між рядками дорівнює `immigration + rewards − costs − dissipated`). Ряд показує перебіг запуску й тоді, коли рекордів немає.
+- Результати: `runs/<seed>-<UTC-час>/` (при збігу назви — суфікс `-2`, `-3`, …): `config.json` (фактична конфігурація), `ledger.jsonl` і `ledger.jsonl.head` (журнал відкриттів з якорем), `events.jsonl` (журнал подій), `metrics.jsonl` (стан процесу), `candidates.jsonl` (кандидати), `genomes.jsonl` (кожен різний геном запуску один раз: тік, хеш, довжина, код у hex; разом із подіями `death` — архів загиблих), `summary.json` (підсумок: причина зупинки, лічильники, родини, найбільше покоління, ніші). Тека `runs/` не потрапляє в Git.
+- `metrics.jsonl` — рядок на тіку 0, кожні `metrics_every` тіків (за замовчуванням 100; 0 — лише тік 0 і зупинка) і при зупинці: популяція, родини, найбільше покоління, живі засновники, іммігранти й організми, що подавали числа, енергія, рекорди, ніші, кандидати, найбільша бітова довжина, тіків від останнього рекорду; у `window` — що сталося з попереднього рядка (народження, загибелі, іммігранти, подання, нові числа, кандидати, рекорди, нагороди, витрати та їхні складові, енергія іммігрантів, загиблих і переповнення, невдалі народження, загибелі від віку; зміна `alive_energy` між рядками дорівнює `immigration + rewards − costs − dissipated − overflow`). Ряд показує перебіг запуску й тоді, коли рекордів немає.
 - `candidates.jsonl` — нові непарні числа, стандартна траєкторія яких не опустилася нижче початкового числа за бюджет оцінювача: тік, число, бюджет, організм, хеш геному. Це не контрприклади, а числа для повторної перевірки з більшим бюджетом.
 - Зупинка: усі тіки, вимирання популяції або Ctrl+C (після поточного тіку, підсумок записується; другий Ctrl+C завершує процес одразу).
 - Коди виходу: 0 — виконано, 1 — помилка запуску, 2 — некоректні прапорці чи конфігурація, 130 — перервано.
-- Конфігурація має розділи `ticks`, `metrics_every`, `world` (параметри `ecosystem`, зокрема `vm`, `vm_costs`, `genome`) і `evaluator`. Окрім окремих меж, обмежено пам'ять повного поля: `width×height×max_len ≤ 2^25`, `width×height×mem_size ≤ 2^22`, `width×height×mem_size×max_bits ≤ 2^33`.
+- Конфігурація має розділи `ticks`, `metrics_every`, `world` (параметри `ecosystem`, зокрема `vm`, `vm_costs`, `genome`) і `evaluator`. Окрім окремих меж, обмежено пам'ять повної популяції: `slots×max_len ≤ 2^25`, `slots×mem_size ≤ 2^22`, `slots×mem_size×max_bits ≤ 2^33`; ціна народження не більша за `reproduce_threshold − 2`.
 
 ### Веб-спостерігач (пакет `visualizer`)
 
@@ -163,7 +170,7 @@ go run ./cmd/cal -serve 127.0.0.1:8080 -ticks 5000
 
 Сторінка `http://127.0.0.1:8080/` показує світ під час запуску; після завершення — фінальний стан, доки не натиснути Ctrl+C. Між тіками за замовчуванням 100 мс (`-tick-delay`, наприклад `-tick-delay 0`).
 
-- Поле: клітинка з рамкою — організм, колір — родина (засновник), яскравість — енергія відносно порога розмноження. Клік або стрілки й Enter вибирають клітинку; праворуч — деталі організму й код геному, крапкою позначено його родину.
+- Поле — проєкція місць популяції (місце s — стовпець s mod ширина, рядок s div ширина; ширина — найменший квадрат, що вміщує всі місця; зайві клітинки останнього рядка не малюються). Клітинка з рамкою — організм, колір — родина (засновник), яскравість — енергія відносно порога розмноження. Клік або стрілки й Enter вибирають клітинку; праворуч — деталі організму й код геному, крапкою позначено його родину.
 - Лічильники світу, таблиця рекордів (останні 100, найновіші зверху), стрічка подій (останні 150), кнопка «Призупинити оновлення».
 - Світла й темна теми за налаштуванням системи; без зовнішніх ресурсів; підтримувані ширини від 768 px (на 375 px таблиця рекордів прокручується вбік).
 - Сервер слухає лише `127.0.0.1`, приймає запити тільки з Host `127.0.0.1:порт` або `localhost:порт` і нічого у світі не змінює. API (GET): `/api/state`, `/api/organism/{id}`, `/api/records`, `/api/events`, `/api/stream` (SSE, не частіше ніж раз на 100 мс).
@@ -178,7 +185,7 @@ go run ./cmd/cal -serve 127.0.0.1:8080 -ticks 5000
 | `vm/` | Віртуальна машина організмів, тести й fuzz-тест |
 | `genome/` | Геноми: генерація, мутації, hash, серіалізація, тести |
 | `evaluator/` | Довірений оцінювач: метрики, ніші, вартість, нагороди, тести |
-| `ecosystem/` | Світ: поле, тік, енергія, розмноження, іммігранти, журнал подій, тести |
+| `ecosystem/` | Світ: місця популяції, двофазний тік, енергія й витрати, розмноження, іммігранти для тестів, журнал подій, тести |
 | `runner/` | Конфігурація JSON і запуск світу з записом результатів, тести |
 | `cmd/cal/` | Команда запуску (без інтерфейсу або з веб-спостерігачем), тести |
 | `visualizer/` | Веб-спостерігач: сервер, API, SSE, сторінка (`static/`), тести |
@@ -195,7 +202,7 @@ A closed digital environment in which a population of program organisms evolves 
 
 ### Status
 
-Phase 0 (mathematical core and discovery ledger) and phase 1 (first living world: organism virtual machine, genomes with mutations, trusted evaluator, ecosystem, headless runner `cmd/cal` and web observer) are done. Phase 2 (evolution and progress measurement): the process metrics series and the candidate list are ready; the rest of the phase is suspended. Phase 3 moves to the CAL v1 architecture: [docs/ARCH.md](docs/ARCH.md) (architecture) and [docs/TRY.md](docs/TRY.md) (initial research directions and founder algorithms), both in Ukrainian; the laws of the first version are agreed one at a time. The original concept behind phases 0–2 is [HANDOFF.md](HANDOFF.md) (historical, Ukrainian); the work plan is [TODO.md](TODO.md) (Ukrainian).
+Phase 0 (mathematical core and discovery ledger) and phase 1 (first living world: organism virtual machine, genomes with mutations, trusted evaluator, ecosystem, headless runner `cmd/cal` and web observer) are done. Phase 2 (evolution and progress measurement): the process metrics series and the candidate list are ready; the rest of the phase is suspended. Phase 3 moves to the CAL v1 architecture: [docs/ARCH.md](docs/ARCH.md) (architecture) and [docs/TRY.md](docs/TRY.md) (initial research directions and founder algorithms), both in Ukrainian; the laws of the first version are agreed; population slots, the two-phase tick, the life cycle and the economy are implemented (item 8.8). The original concept behind phases 0–2 is [HANDOFF.md](HANDOFF.md) (historical, Ukrainian); the work plan is [TODO.md](TODO.md) (Ukrainian).
 
 ### Requirements
 
@@ -280,7 +287,7 @@ Organism genomes — programs for `vm` (HANDOFF.md, sections 5, 6.1).
 | `String()` | Disassembly, one instruction per line |
 | `Validate(cfg)`, `Config.Validate()` | Checks that a genome is canonical and a configuration is consistent |
 
-Mutation kinds: `point` (opcode), `operand` (register), `constant` (step ±1..8 or a new value), `insert`, `delete`, `duplicate` (segment up to `MaxDupLen`). A kind is drawn in proportion to its weight among the applicable ones (no insert or duplicate at `MaxLen`, no delete at `MinLen`). The first mutation is mandatory, each further one follows with probability `ContinueProb`, at most `MaxMutations`. Defaults are in `DefaultConfig`.
+Mutation kinds: `point` (opcode), `operand` (register), `constant` (step ±1..8 or a new value), `insert`, `delete`, `duplicate` (segment up to `MaxDupLen`). A kind is drawn in proportion to its weight among the applicable ones (no insert or duplicate at `MaxLen`, no delete at `MinLen`). The number of mutations of a child is Poisson with mean `MutationRate` (default 1, at most `MaxMutations`), so about 37 % of children are exact copies. Default weights: `point`, `operand`, `constant`, `delete` 0.2 each, `insert` 0.12, `duplicate` 0.08 (growth and shrinking of the length are balanced). Defaults are in `DefaultConfig`.
 
 ### Package `evaluator`
 
@@ -302,30 +309,37 @@ Trusted evaluator (HANDOFF.md, sections 7, 9): measures numbers submitted by org
 
 ### Package `ecosystem`
 
-The CAL world (HANDOFF.md, sections 4, 5, 7): a toroidal field where every cell holds at most one organism.
+The CAL world (`docs/ARCH.md` 12.6, 14.5, 17.1, 28.0): a population of at most `slots` places. A slot is only a number in the population: it has no geometry and does not affect life (the observer's field is a projection of slot numbers).
 
-- `New(cfg, evaluator, events)` places `InitialPopulation` random founders on random cells. `Step()` runs one tick; `Stats()`, `Organisms()`, `At(x, y)` and `StateHash()` expose the world state.
-- A tick: organisms alive at its start act in ID order. Each pays upkeep, runs its genome in the VM (fuel at most its energy), and its submissions are judged by the `evaluator` while it has energy. Death: energy 0 or age `MaxAge`. With energy ≥ `ReproduceThreshold` a child with a mutated genome and half of the energy appears on a random free neighbouring cell (`moore` — 8 neighbours, `von_neumann` — 4).
-- Immigrants: when the population at the end of a tick is below `MinPopulation`, new random founders with `InitialEnergy` are placed on random free cells (0 disables this).
-- Energy never goes negative and the balance is exact: alive energy = initial + immigrants + rewards − costs − energy of the dead.
+- `New(cfg, evaluator, events)` places `InitialPopulation` random founders on random slots. `Step()` runs one tick; `Stats()`, `Organisms()`, `At(slot)` and `StateHash()` expose the world state.
+- A tick has two phases. *Execution*: every organism alive at the start of the tick pays upkeep (`upkeep` + `genome_upkeep` × genome length + `memory_upkeep` per 64 bits of persistent memory, in proportion to the bits) and runs its genome in the VM (fuel at most its energy); a run depends only on the organism's own state, so the order of runs does not affect the result. *Commit*, in ID order: the `evaluator` judges the submitted numbers while the organism has energy (the submitter pays for evaluation; an equal record goes to the smaller ID); then deaths (energy 0 or age `max_age`); then births; finally energy above `energy_cap` × `reproduce_threshold` dissipates.
+- Birth: at energy ≥ `reproduce_threshold` the parent pays `birth_cost` + `copy_cost` × genome length, the child gets the `child_share` of the rest and appears on a random free slot. Without a free slot there is no birth, the parent pays nothing and the event is counted in `failed_births`. The child's mutations depend only on the world seed, the parent's ID and the birth number.
+- Immigrants are for tests only: when the population at the end of a tick is below `MinPopulation`, new random founders with `InitialEnergy` are placed on random free slots (default 0 — disabled; new organisms appear only by birth).
+- Energy never goes negative and the balance is exact: alive energy = initial + immigrants + rewards − costs − energy of the dead − overflow; costs = compute + upkeep + memory + verification + reproduction (separate counters in `Stats`).
 - The same configuration, seed and evaluator state give the same sequence of states; `StateHash` is a SHA-256 of the world state without the evaluator records (they are rebuilt from the discovery ledger).
-- JSON Lines event log (`NewJSONLSink`), separate from the discovery ledger: `found`, `immigrate`, `birth` (with the list of mutations), `death` (cause `energy` or `age`), `record` (reference to the discovery ledger record), `candidate` (a new number that did not descend within the evaluator budget; field `number`). Every lineage leads to a founder or an immigrant.
-- Process counters in `Stats`: submissions (`submissions`), new odd numbers (`new_numbers`), candidates (`candidates`), the largest bit length of a submitted odd number, the tick of the last record. "New" means not among the `seen_capacity` most recent distinct submitted numbers. The oldest are forgotten, so a number submitted again after eviction counts as new (and a candidate may repeat). 64-bit hashes are stored: a new number is wrongly taken as seen with probability of order N·k/2^64 per run (k — capacity, N — number of new numbers; ≈6·10^-5 for k = 2^20, N = 2^30). Each organism has its submission count (`Submitted`) and an immigrant flag (`Immigrant`).
+- JSON Lines event log (`NewJSONLSink`), separate from the discovery ledger: `found`, `immigrate`, `birth` (with the list of mutations; empty for an exact copy), `death` (cause `energy` or `age` and the life summary `life`: birth tick, records, submissions, energy earned, children), `record` (reference to the discovery ledger record), `candidate` (a new number that did not descend within the evaluator budget; field `number`). Every lineage leads to a founder or an immigrant.
+- Process counters in `Stats`: submissions (`submissions`), new odd numbers (`new_numbers`), candidates (`candidates`), the largest bit length of a submitted odd number, the tick of the last record, failed births, deaths by age. "New" means not among the `seen_capacity` most recent distinct submitted numbers. The oldest are forgotten, so a number submitted again after eviction counts as new (and a candidate may repeat). 64-bit hashes are stored: a new number is wrongly taken as seen with probability of order N·k/2^64 per run (k — capacity, N — number of new numbers; ≈6·10^-5 for k = 2^20, N = 2^30). Each organism has its submission count (`Submitted`), energy earned (`Earned`), number of children (`Children`) and an immigrant flag (`Immigrant`).
 
 | Parameter | Default |
 |---|---|
-| `width` × `height` | 32 × 32 |
-| `neighbourhood` | `moore` |
+| `slots` | 1,024 |
 | `initial_population` | 256 |
-| `min_population` | 64 |
+| `min_population` | 0 (no immigrants) |
 | `initial_energy` | 50,000 |
 | `upkeep` | 50 per tick |
+| `genome_upkeep` | 1 per instruction per tick |
+| `memory_upkeep` | 1 per 64 bits per tick |
 | `reproduce_threshold` | 100,000 |
+| `birth_cost` + `copy_cost` | 1,000 + 10 per instruction |
+| `child_share` | 0.5 |
+| `energy_cap` | 4 reproduction thresholds |
 | `max_age` | 1,000 ticks |
 | `seen_capacity` | 1,048,576 numbers (at most 2^22) |
 | `vm` | fuel 10,000, steps 10,000, 4,096 bits, 4 submissions, 8 memory cells |
 
-Runs of 5000 ticks (the defaults and 9 more sets of rewards, thresholds, upkeep, age and niche width): the population stays at 64, mostly through immigrants, descendants appear only early on (none are alive at the end), and new records stop by about tick 1000. Changing the numbers does not fix this; a different reward model is needed.
+The economic values are starting points for calibration. Until there are tasks (item 8.9) the only income is record rewards. A run with the defaults (seed 1): the population of random founders dies out at tick 1052; 9 births, 122 records, all by one family.
+
+The previous model (toroidal field with immigrants, before item 8.8): in 5000-tick runs the population stayed at 64 mostly through immigrants, and new records stopped by about tick 1000.
 
 ### Running (`cmd/cal`, package `runner`)
 
@@ -335,12 +349,12 @@ go run ./cmd/cal -ticks 5000
 
 - `-config file.json` — configuration; the file only needs the values it changes, the rest are defaults. Unknown fields, trailing data and invalid values are rejected. `-print-config` prints the full configuration (useful as a template).
 - `-serve 127.0.0.1:port` enables the web observer (see below). `-ticks N` and `-seed S` override the configuration; `-every N` prints a progress line every N ticks (0 — none); `-runs dir` sets where results go (default `runs`).
-- Results: `runs/<seed>-<UTC time>/` (with a suffix `-2`, `-3`, … if the name exists): `config.json` (effective configuration), `ledger.jsonl` and `ledger.jsonl.head` (discovery ledger with its anchor), `events.jsonl` (event log), `metrics.jsonl` (process state), `candidates.jsonl` (candidates), `summary.json` (summary: stop reason, counters, families, highest generation, niches). The `runs/` directory is not tracked by Git.
-- `metrics.jsonl` — a line at tick 0, every `metrics_every` ticks (default 100; 0 — only tick 0 and the stop) and at the stop: population, families, highest generation, living founders, immigrants and organisms that have submitted numbers, energy, records, niches, candidates, largest bit length, ticks since the last record; `window` holds what happened since the previous line (births, deaths, immigrants, submissions, new numbers, candidates, records, rewards, costs, energy of immigrants and of the dead; the change of `alive_energy` between lines equals `immigration + rewards − costs − dissipated`). The series shows the course of a run also when there are no records.
+- Results: `runs/<seed>-<UTC time>/` (with a suffix `-2`, `-3`, … if the name exists): `config.json` (effective configuration), `ledger.jsonl` and `ledger.jsonl.head` (discovery ledger with its anchor), `events.jsonl` (event log), `metrics.jsonl` (process state), `candidates.jsonl` (candidates), `genomes.jsonl` (every distinct genome of the run once: tick, hash, length, hex code; together with `death` events — the archive of the dead), `summary.json` (summary: stop reason, counters, families, highest generation, niches). The `runs/` directory is not tracked by Git.
+- `metrics.jsonl` — a line at tick 0, every `metrics_every` ticks (default 100; 0 — only tick 0 and the stop) and at the stop: population, families, highest generation, living founders, immigrants and organisms that have submitted numbers, energy, records, niches, candidates, largest bit length, ticks since the last record; `window` holds what happened since the previous line (births, deaths, immigrants, submissions, new numbers, candidates, records, rewards, costs and their components, energy of immigrants, of the dead and of the overflow, failed births, deaths by age; the change of `alive_energy` between lines equals `immigration + rewards − costs − dissipated − overflow`). The series shows the course of a run also when there are no records.
 - `candidates.jsonl` — new odd numbers whose standard trajectory did not go below the starting number within the evaluator budget: tick, number, budget, organism, genome hash. These are not counterexamples but numbers for a recheck with a larger budget.
 - Stopping: all ticks done, the population died out, or Ctrl+C (after the current tick, the summary is written; a second Ctrl+C terminates at once).
 - Exit codes: 0 — done, 1 — run failed, 2 — bad flags or configuration, 130 — interrupted.
-- The configuration has the sections `ticks`, `metrics_every`, `world` (`ecosystem` parameters, including `vm`, `vm_costs`, `genome`) and `evaluator`. Besides the individual limits, the memory of a full field is bounded: `width×height×max_len ≤ 2^25`, `width×height×mem_size ≤ 2^22`, `width×height×mem_size×max_bits ≤ 2^33`.
+- The configuration has the sections `ticks`, `metrics_every`, `world` (`ecosystem` parameters, including `vm`, `vm_costs`, `genome`) and `evaluator`. Besides the individual limits, the memory of a full population is bounded: `slots×max_len ≤ 2^25`, `slots×mem_size ≤ 2^22`, `slots×mem_size×max_bits ≤ 2^33`; the price of a birth is at most `reproduce_threshold − 2`.
 
 ### Web observer (package `visualizer`)
 
@@ -350,7 +364,7 @@ go run ./cmd/cal -serve 127.0.0.1:8080 -ticks 5000
 
 The page `http://127.0.0.1:8080/` shows the world while it runs; after the run it shows the final state until Ctrl+C. The pause between ticks is 100 ms by default (`-tick-delay`, e.g. `-tick-delay 0`).
 
-- Field: an outlined cell is an organism, its colour is the family (founder), its brightness the energy relative to the reproduction threshold. Click, or arrow keys and Enter, select a cell; the detail panel shows the organism and its genome code, and a dot marks its family.
+- The field is a projection of the population slots (slot s is column s mod width, row s div width; the width is the smallest square that holds all slots; unused cells of the last row are not drawn). An outlined cell is an organism, its colour is the family (founder), its brightness the energy relative to the reproduction threshold. Click, or arrow keys and Enter, select a cell; the detail panel shows the organism and its genome code, and a dot marks its family.
 - World counters, the records table (last 100, newest first), the event feed (last 150), a "pause updates" button.
 - Light and dark themes follow the system; no external resources; supported widths from 768 px (at 375 px the records table scrolls sideways).
 - The server listens on `127.0.0.1` only, accepts only the Host `127.0.0.1:port` or `localhost:port`, and changes nothing in the world. API (GET): `/api/state`, `/api/organism/{id}`, `/api/records`, `/api/events`, `/api/stream` (SSE, at most one message per 100 ms).
@@ -365,7 +379,7 @@ The page `http://127.0.0.1:8080/` shows the world while it runs; after the run i
 | `vm/` | Organism virtual machine, tests and fuzz test |
 | `genome/` | Genomes: generation, mutation, hash, serialization, tests |
 | `evaluator/` | Trusted evaluator: metrics, niches, cost, rewards, tests |
-| `ecosystem/` | World: field, tick, energy, reproduction, immigrants, event log, tests |
+| `ecosystem/` | World: population slots, two-phase tick, energy and costs, reproduction, test immigrants, event log, tests |
 | `runner/` | JSON configuration and running the world with result files, tests |
 | `cmd/cal/` | Run command (headless or with the web observer), tests |
 | `visualizer/` | Web observer: server, API, SSE, page (`static/`), tests |

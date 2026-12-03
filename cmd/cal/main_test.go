@@ -27,7 +27,7 @@ func call(t *testing.T, args ...string) (int, string, string) {
 func TestShortRun(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "cal.json")
-	os.WriteFile(cfgPath, []byte(`{"world": {"width": 10, "height": 10, "initial_population": 30, "min_population": 10}}`), 0o644)
+	os.WriteFile(cfgPath, []byte(`{"world": {"slots": 100, "initial_population": 30, "min_population": 10}}`), 0o644)
 	runs := filepath.Join(dir, "runs")
 	code, out, errOut := call(t, "-config", cfgPath, "-ticks", "20", "-seed", "9", "-runs", runs, "-every", "5")
 	if code != 0 {
@@ -49,7 +49,7 @@ func TestShortRun(t *testing.T) {
 	f, _ := os.Open(filepath.Join(runDir, "config.json"))
 	cfg, err := runner.LoadConfig(f)
 	f.Close()
-	if err != nil || cfg.Ticks != 20 || cfg.World.Seed != 9 || cfg.World.Width != 10 {
+	if err != nil || cfg.Ticks != 20 || cfg.World.Seed != 9 || cfg.World.Slots != 100 {
 		t.Fatalf("config.json: %+v, %v", cfg, err)
 	}
 }
@@ -78,7 +78,7 @@ func TestPrintConfig(t *testing.T) {
 func TestBadInput(t *testing.T) {
 	dir := t.TempDir()
 	bad := filepath.Join(dir, "bad.json")
-	os.WriteFile(bad, []byte(`{"world": {"width": 0}}`), 0o644)
+	os.WriteFile(bad, []byte(`{"world": {"slots": 0}}`), 0o644)
 	for name, args := range map[string][]string{
 		"bad config":    {"-config", bad, "-runs", dir},
 		"missing file":  {"-config", filepath.Join(dir, "none.json"), "-runs", dir},

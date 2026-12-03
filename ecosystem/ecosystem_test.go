@@ -5,7 +5,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"math/big"
+	"math/rand/v2"
+	"slices"
 	"testing"
 	"time"
 
@@ -43,43 +46,55 @@ func newWorldWith(t *testing.T, cfg Config, evc evaluator.Config) (*World, *memS
 
 func smallConfig() Config {
 	c := DefaultConfig
-	c.Width, c.Height, c.InitialPopulation = 12, 10, 40
+	c.Slots, c.InitialPopulation = 120, 40
 	c.MaxAge = 300
 	c.MinPopulation = 0 // tests of immigration enable it explicitly
 	return c
 }
 
-// checkInvariants verifies energy accounting and grid consistency.
+// checkInvariants verifies energy accounting and slot consistency.
 func checkInvariants(t *testing.T, w *World) {
 	t.Helper()
 	s := w.Stats()
-	if s.Dissipated < 0 || s.Costs < 0 {
+	if s.Dissipated < 0 || s.Costs < 0 || s.Overflow < 0 {
 		t.Fatalf("tick %d: negative counters %+v", s.Tick, s)
 	}
-	if s.AliveEnergy != s.InitialEnergy+s.Immigration+s.Rewards-s.Costs-s.Dissipated {
-		t.Fatalf("tick %d: energy %d != %d + %d + %d - %d - %d", s.Tick, s.AliveEnergy, s.InitialEnergy, s.Immigration, s.Rewards, s.Costs, s.Dissipated)
+	if s.Costs != s.ComputeCosts+s.UpkeepCosts+s.MemoryCosts+s.VerifyCosts+s.ReproductionCosts {
+		t.Fatalf("tick %d: costs %d are not the sum of their components %+v", s.Tick, s.Costs, s)
+	}
+	if s.AliveEnergy != s.InitialEnergy+s.Immigration+s.Rewards-s.Costs-s.Dissipated-s.Overflow {
+		t.Fatalf("tick %d: energy %d != %d + %d + %d - %d - %d - %d", s.Tick, s.AliveEnergy, s.InitialEnergy,
+			s.Immigration, s.Rewards, s.Costs, s.Dissipated, s.Overflow)
 	}
 	occupied := 0
-	for i, o := range w.grid {
+	for i, o := range w.slots {
 		if o == nil {
 			continue
 		}
 		occupied++
-		if o.Y*w.cfg.Width+o.X != i {
-			t.Fatalf("organism %d stored at cell %d but has position (%d,%d)", o.ID, i, o.X, o.Y)
+		if o.Slot != i {
+			t.Fatalf("organism %d stored in slot %d but has slot %d", o.ID, i, o.Slot)
 		}
 	}
-	if occupied != s.Population {
-		t.Fatalf("%d occupied cells for %d organisms", occupied, s.Population)
+	if occupied != s.Population || len(w.free)+occupied != len(w.slots) {
+		t.Fatalf("%d occupied and %d free slots for %d organisms in %d slots", occupied, len(w.free), s.Population, len(w.slots))
+	}
+	seen := map[int]bool{}
+	for _, c := range w.free {
+		if w.slots[c] != nil || seen[c] {
+			t.Fatalf("free list holds occupied or repeated slot %d", c)
+		}
+		seen[c] = true
 	}
 	for i := 1; i < len(w.alive); i++ {
 		if w.alive[i-1].ID >= w.alive[i].ID {
 			t.Fatal("alive list not sorted by ID")
 		}
 	}
+	limit := w.cfg.EnergyCap * w.cfg.ReproduceThreshold
 	for _, o := range w.alive {
-		if w.grid[o.Y*w.cfg.Width+o.X] != o || o.Energy <= 0 {
-			t.Fatalf("organism %d: grid mismatch or energy %d", o.ID, o.Energy)
+		if w.slots[o.Slot] != o || o.Energy <= 0 || o.Energy > limit {
+			t.Fatalf("organism %d: slot mismatch or energy %d", o.ID, o.Energy)
 		}
 	}
 }
@@ -90,10 +105,19 @@ func TestConfigValidate(t *testing.T) {
 	}
 	mod := func(f func(*Config)) Config { c := DefaultConfig; f(&c); return c }
 	for name, c := range map[string]Config{
-		"zero width":       mod(func(c *Config) { c.Width = 0 }),
-		"huge height":      mod(func(c *Config) { c.Height = 5000 }),
-		"neighbourhood":    mod(func(c *Config) { c.Neighbourhood = "hex" }),
-		"overpopulated":    mod(func(c *Config) { c.InitialPopulation = 32*32 + 1 }),
+		"zero slots":       mod(func(c *Config) { c.Slots = 0 }),
+		"huge slots":       mod(func(c *Config) { c.Slots = 1<<20 + 1 }),
+		"overpopulated":    mod(func(c *Config) { c.InitialPopulation = 1025 }),
+		"genome upkeep":    mod(func(c *Config) { c.GenomeUpkeep = -1 }),
+		"memory upkeep":    mod(func(c *Config) { c.MemoryUpkeep = 1<<20 + 1 }),
+		"birth cost":       mod(func(c *Config) { c.BirthCost = -1 }),
+		"birth too dear":   mod(func(c *Config) { c.BirthCost = c.ReproduceThreshold - 2 - 10*256 + 1 }),
+		"copy cost":        mod(func(c *Config) { c.CopyCost = 1<<20 + 1 }),
+		"child share 0":    mod(func(c *Config) { c.ChildShare = 0 }),
+		"child share 1":    mod(func(c *Config) { c.ChildShare = 1 }),
+		"child share NaN":  mod(func(c *Config) { c.ChildShare = math.NaN() }),
+		"energy cap 0":     mod(func(c *Config) { c.EnergyCap = 0 }),
+		"energy cap big":   mod(func(c *Config) { c.EnergyCap = 65 }),
 		"no population":    mod(func(c *Config) { c.InitialPopulation = 0 }),
 		"no energy":        mod(func(c *Config) { c.InitialEnergy = 0 }),
 		"negative upkp":    mod(func(c *Config) { c.Upkeep = -1 }),
@@ -110,9 +134,9 @@ func TestConfigValidate(t *testing.T) {
 		"vm submits":       mod(func(c *Config) { c.VM.MaxSubmits = 65 }),
 		"vm fuel":          mod(func(c *Config) { c.VM.Fuel = 1<<32 + 1 }),
 		"field memory": mod(func(c *Config) {
-			c.Width, c.Height, c.InitialPopulation, c.MinPopulation, c.VM.MemSize = 4096, 4096, 100, 0, 1024
+			c.Slots, c.InitialPopulation, c.MinPopulation, c.VM.MemSize = 1<<20, 100, 0, 1024
 		}),
-		"genome memory": mod(func(c *Config) { c.Width, c.Height, c.Genome.MaxLen = 4096, 4096, 256 }),
+		"genome memory": mod(func(c *Config) { c.Slots, c.Genome.MaxLen = 1<<20, 256 }),
 		"bits memory":   mod(func(c *Config) { c.VM.MaxBits, c.VM.MemSize = 1<<20, 1024 }),
 		"vm costs":      mod(func(c *Config) { c.Costs.PerWord = 1<<20 + 1 }),
 		"seen zero":     mod(func(c *Config) { c.SeenCapacity = 0 }),
@@ -148,9 +172,12 @@ func activeWorld(t *testing.T) (*World, *memSink, *bytes.Buffer) {
 	cfg := smallConfig()
 	cfg.MaxAge = 40 // turnover: age deaths and many generations
 	cfg.VM.Fuel, cfg.VM.MaxSteps = 500, 500
+	// Cheap births and a high cap: the founders' energy (capped after tick 1)
+	// feeds many generations.
+	cfg.ReproduceThreshold, cfg.BirthCost, cfg.CopyCost, cfg.EnergyCap = 5_000, 100, 1, 64
 	w, sink, led := emptyWorld(t, cfg)
-	place(w, []vm.Instr{{Op: vm.HALT}}, 1<<40, 0, 0)
-	place(w, []vm.Instr{{Op: vm.SET, A: 1, Imm: 27}, {Op: vm.SUBMIT, A: 1}, {Op: vm.HALT}}, 1<<40, 6, 5)
+	place(w, []vm.Instr{{Op: vm.HALT}}, 1<<40, 0)
+	place(w, []vm.Instr{{Op: vm.SET, A: 1, Imm: 27}, {Op: vm.SUBMIT, A: 1}, {Op: vm.HALT}}, 1<<40, 66)
 	return w, sink, led
 }
 
@@ -213,16 +240,21 @@ func TestInvariantsAndLineageOverLongRun(t *testing.T) {
 	}
 }
 
-// place puts a hand-written organism into the world for tests.
-func place(w *World, code []vm.Instr, energy int64, x, y int) *Organism {
+// place puts a hand-written organism into the free slot for tests.
+func place(w *World, code []vm.Instr, energy int64, slot int) *Organism {
 	// Pad with NOPs to a canonical genome; code ends with HALT where it matters.
 	for len(code) < w.cfg.Genome.MinLen {
 		code = append(code, vm.Instr{Op: vm.NOP})
 	}
-	o := w.newOrganism(genome.Genome{Code: code}, energy, x, y, nil)
+	i := slices.Index(w.free, slot)
+	if i < 0 {
+		panic("place: slot is not free")
+	}
+	w.free = slices.Delete(w.free, i, i+1)
+	o := w.newOrganism(genome.Genome{Code: code}, energy, slot, uint64(slot)+1, nil)
 	w.stats.InitialEnergy += energy
 	w.sortAlive()
-	w.events.Emit(Event{Kind: EventFound, Organism: o.ID, Founder: o.ID, GenomeHash: o.GenomeHash, X: o.X, Y: o.Y, Energy: energy})
+	w.events.Emit(Event{Kind: EventFound, Organism: o.ID, Founder: o.ID, GenomeHash: o.GenomeHash, Slot: o.Slot, Energy: energy})
 	return o
 }
 
@@ -235,8 +267,10 @@ func emptyWorld(t *testing.T, cfg Config) (*World, *memSink, *bytes.Buffer) {
 func emptyWorldWith(t *testing.T, cfg Config, evc evaluator.Config) (*World, *memSink, *bytes.Buffer) {
 	t.Helper()
 	w, sink, led := newWorldWith(t, cfg, evc)
-	for _, o := range w.alive {
-		w.grid[o.Y*cfg.Width+o.X] = nil
+	w.free = w.free[:0]
+	for i := range w.slots {
+		w.slots[i] = nil
+		w.free = append(w.free, i)
 	}
 	w.stats.InitialEnergy = 0
 	w.alive = nil
@@ -249,7 +283,7 @@ func TestRecordsAndRewards(t *testing.T) {
 	cfg.InitialPopulation = 1
 	w, sink, led := emptyWorld(t, cfg)
 	prog := []vm.Instr{{Op: vm.SET, A: 1, Imm: 27}, {Op: vm.SUBMIT, A: 1}, {Op: vm.HALT}}
-	o := place(w, prog, 10_000, 3, 4)
+	o := place(w, prog, 10_000, 34)
 	if err := w.Step(); err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +293,7 @@ func TestRecordsAndRewards(t *testing.T) {
 	refEval, _ := evaluator.New(evaluator.DefaultConfig, ledger.NewWriter(&bytes.Buffer{}, nil), fixed, nil)
 	ref, _ := refEval.Evaluate(evaluator.Submission{N: big.NewInt(27)})
 	fuel := int64(vm.Run(prog, cfg.VM, cfg.Costs, vm.NewState(cfg.VM), nil).FuelUsed)
-	tickCost := cfg.Upkeep + fuel + int64(ref.Cost)
+	tickCost := cfg.Upkeep + cfg.GenomeUpkeep*int64(len(o.Genome.Code)) + fuel + int64(ref.Cost)
 	want := 10_000 - tickCost + 4*int64(evaluator.DefaultConfig.RecordReward)
 	if o.Energy != want || o.Records != 4 {
 		t.Fatalf("energy %d (want %d), records %d", o.Energy, want, o.Records)
@@ -288,7 +322,7 @@ func itoa(v uint64) string { b, _ := json.Marshal(v); return string(b) }
 func TestFuelLimitedByEnergy(t *testing.T) {
 	cfg := smallConfig()
 	w, _, _ := emptyWorld(t, cfg)
-	o := place(w, []vm.Instr{{Op: vm.JMP, Imm: 0}}, 1_000, 0, 0) // infinite loop
+	o := place(w, []vm.Instr{{Op: vm.JMP, Imm: 0}}, 1_000, 0) // infinite loop
 	w.Step()
 	if w.Stats().Population != 0 || w.stats.Deaths != 1 {
 		t.Fatalf("organism with 1000 energy survived an infinite loop: energy %d", o.Energy)
@@ -304,8 +338,8 @@ func TestDeathCauses(t *testing.T) {
 	cfg.MaxAge = 3
 	cfg.Upkeep = 0
 	w, sink, _ := emptyWorld(t, cfg)
-	place(w, []vm.Instr{{Op: vm.HALT}}, 1_000, 1, 1)
-	place(w, []vm.Instr{{Op: vm.HALT}}, 1, 2, 2) // 1 energy: HALT costs 1 -> 0
+	place(w, []vm.Instr{{Op: vm.HALT}}, 1_000, 13)
+	place(w, []vm.Instr{{Op: vm.HALT}}, 1, 26) // 1 energy: the genome upkeep takes it
 	for i := 0; i < 3; i++ {
 		w.Step()
 	}
@@ -318,74 +352,171 @@ func TestDeathCauses(t *testing.T) {
 	if causes[1+uint64(cfg.InitialPopulation)] != "age@3" || causes[2+uint64(cfg.InitialPopulation)] != "energy@1" {
 		t.Fatalf("causes %v", causes)
 	}
+	if s := w.Stats(); s.Deaths != 2 || s.AgeDeaths != 1 {
+		t.Fatalf("%+v", s)
+	}
 	checkInvariants(t, w)
 }
 
 func TestReproduction(t *testing.T) {
-	for _, nb := range []string{Moore, VonNeumann} {
-		cfg := smallConfig()
-		cfg.Neighbourhood = nb
-		cfg.Upkeep = 0
-		w, sink, _ := emptyWorld(t, cfg)
-		// Parent at the corner: neighbours wrap around the torus.
-		p := place(w, []vm.Instr{{Op: vm.HALT}}, 2*cfg.ReproduceThreshold, 0, 0)
-		w.Step()
-		if w.Stats().Births != 1 {
-			t.Fatalf("%s: %d births", nb, w.Stats().Births)
+	cfg := smallConfig()
+	cfg.Upkeep, cfg.GenomeUpkeep = 0, 0
+	w, sink, _ := emptyWorld(t, cfg)
+	energy := 2 * cfg.ReproduceThreshold
+	p := place(w, []vm.Instr{{Op: vm.HALT}}, energy, 0)
+	w.Step()
+	if w.Stats().Births != 1 {
+		t.Fatalf("%d births", w.Stats().Births)
+	}
+	var c Organism
+	for _, o := range w.Organisms() {
+		if o.ID != p.ID {
+			c = o
 		}
-		var c Organism
+	}
+	price := cfg.BirthCost + cfg.CopyCost*int64(len(p.Genome.Code))
+	rest := energy - 1 - price // HALT costs 1
+	if c.Parent != p.ID || c.Founder != p.Founder || c.Generation != 1 || c.Slot == p.Slot ||
+		c.Energy != int64(float64(rest)*cfg.ChildShare) || c.Energy+p.Energy != rest || p.Children != 1 {
+		t.Fatalf("child %+v, parent energy %d, children %d", c, p.Energy, p.Children)
+	}
+	if s := w.Stats(); s.ReproductionCosts != price || s.FailedBirths != 0 {
+		t.Fatalf("%+v", s)
+	}
+	if err := c.Genome.Validate(cfg.Genome); err != nil || c.GenomeHash != c.Genome.Hash() {
+		t.Fatalf("child genome: %v", err)
+	}
+	last := sink.events[len(sink.events)-1]
+	if last.Kind != EventBirth || last.Organism != c.ID || last.Slot != c.Slot || last.Genome.Hash() != c.GenomeHash {
+		t.Fatalf("birth event %+v", last)
+	}
+	checkInvariants(t, w)
+}
+
+// The mutations of a birth depend only on the seed, the parent and its birth
+// number, not on the rest of the world.
+func TestBirthStream(t *testing.T) {
+	cfg := smallConfig()
+	cfg.Upkeep, cfg.GenomeUpkeep = 0, 0
+	cfg.Genome.MutationRate = 4
+	child := func(neighbour bool) string {
+		w, _, _ := emptyWorld(t, cfg)
+		if neighbour {
+			place(w, []vm.Instr{{Op: vm.RAND, A: 1, B: 2}, {Op: vm.HALT}}, 3*cfg.ReproduceThreshold, 5)
+		}
+		p := place(w, []vm.Instr{{Op: vm.HALT}}, 2*cfg.ReproduceThreshold, 50)
+		p.ID = 99 // the same parent ID in both worlds
+		w.Step()
 		for _, o := range w.Organisms() {
-			if o.ID != p.ID {
-				c = o
+			if o.Parent == 99 {
+				return o.GenomeHash
 			}
 		}
-		dx, dy := torusDist(c.X, p.X, cfg.Width), torusDist(c.Y, p.Y, cfg.Height)
-		if dx > 1 || dy > 1 || (nb == VonNeumann && dx+dy != 1) || dx+dy == 0 {
-			t.Fatalf("%s: child at (%d,%d), parent at (0,0)", nb, c.X, c.Y)
-		}
-		if c.Parent != p.ID || c.Founder != p.Founder || c.Generation != 1 || c.Energy+p.Energy != 2*cfg.ReproduceThreshold-1 {
-			t.Fatalf("%s: child %+v parent energy %d", nb, c, p.Energy)
-		}
-		if err := c.Genome.Validate(cfg.Genome); err != nil || c.GenomeHash != c.Genome.Hash() {
-			t.Fatalf("%s: child genome: %v", nb, err)
-		}
-		last := sink.events[len(sink.events)-1]
-		if last.Kind != EventBirth || last.Organism != c.ID || len(last.Mutations) == 0 {
-			t.Fatalf("%s: birth event %+v", nb, last)
-		}
-		checkInvariants(t, w)
+		t.Fatal("no child")
+		return ""
+	}
+	if child(false) != child(true) {
+		t.Fatal("the child genome depends on another organism")
 	}
 }
 
-func torusDist(a, b, n int) int {
-	d := a - b
-	if d < 0 {
-		d = -d
-	}
-	return min(d, n-d)
-}
-
+// Without a free slot a parent pays nothing and the failed birth is counted.
 func TestNoReproductionWithoutSpace(t *testing.T) {
 	cfg := smallConfig()
-	cfg.Width, cfg.Height, cfg.InitialPopulation, cfg.Upkeep = 1, 1, 1, 0
+	cfg.Slots, cfg.InitialPopulation, cfg.Upkeep, cfg.GenomeUpkeep = 1, 1, 0, 0
 	w, _, _ := emptyWorld(t, cfg)
-	place(w, []vm.Instr{{Op: vm.HALT}}, 10*cfg.ReproduceThreshold, 0, 0)
+	o := place(w, []vm.Instr{{Op: vm.HALT}}, 3*cfg.ReproduceThreshold, 0)
 	for i := 0; i < 5; i++ {
 		w.Step()
 	}
-	if w.Stats().Births != 0 || w.Stats().Population != 1 {
-		t.Fatalf("%+v", w.Stats())
+	s := w.Stats()
+	if s.Births != 0 || s.Population != 1 || s.FailedBirths != 5 || s.ReproductionCosts != 0 || o.Energy != 3*cfg.ReproduceThreshold-5 {
+		t.Fatalf("%+v, energy %d", s, o.Energy)
 	}
-	// A 3x3 field fills up completely and then stops growing.
-	cfg.Width, cfg.Height = 3, 3
+	// Nine slots fill up completely and then stop growing.
+	cfg.Slots, cfg.EnergyCap = 9, 64
 	w, _, _ = emptyWorld(t, cfg)
-	place(w, []vm.Instr{{Op: vm.HALT}}, 1<<40, 1, 1)
+	place(w, []vm.Instr{{Op: vm.HALT}}, 1<<40, 4)
 	for i := 0; i < 20; i++ {
 		w.Step()
 		checkInvariants(t, w)
 	}
-	if w.Stats().Population != 9 {
-		t.Fatalf("population %d; want 9", w.Stats().Population)
+	if s := w.Stats(); s.Population != 9 || s.FailedBirths == 0 {
+		t.Fatalf("%+v", s)
+	}
+}
+
+// Energy above EnergyCap thresholds dissipates at the end of the tick.
+func TestEnergyCap(t *testing.T) {
+	cfg := smallConfig()
+	cfg.Slots, cfg.InitialPopulation, cfg.Upkeep, cfg.GenomeUpkeep = 1, 1, 0, 0
+	w, _, _ := emptyWorld(t, cfg)
+	o := place(w, []vm.Instr{{Op: vm.HALT}}, 1<<40, 0)
+	w.Step()
+	limit := cfg.EnergyCap * cfg.ReproduceThreshold
+	if s := w.Stats(); o.Energy != limit || s.Overflow != 1<<40-1-limit {
+		t.Fatalf("energy %d, %+v", o.Energy, s)
+	}
+	checkInvariants(t, w)
+}
+
+// An organism dying with energy above the cap is counted once, as dissipated.
+func TestDeathAboveCap(t *testing.T) {
+	cfg := smallConfig()
+	cfg.Slots, cfg.InitialPopulation, cfg.InitialEnergy, cfg.MaxAge = 4, 4, 1_000_000, 1
+	w, _, _ := newWorld(t, cfg)
+	if err := w.Step(); err != nil {
+		t.Fatal(err)
+	}
+	if s := w.Stats(); s.Population != 0 || s.Overflow != 0 || s.AgeDeaths != 4 {
+		t.Fatalf("%+v", s)
+	}
+	checkInvariants(t, w)
+}
+
+// Persistent memory is paid in proportion to its bits every tick: 101 bits at
+// 7 per 64 bits cost ceil(707/64) = 12.
+func TestMemoryUpkeep(t *testing.T) {
+	cfg := smallConfig()
+	cfg.Upkeep, cfg.GenomeUpkeep, cfg.MemoryUpkeep = 0, 0, 7
+	w, _, _ := emptyWorld(t, cfg)
+	// r1 = 2^100 (101 bits), stored in mem[0].
+	place(w, []vm.Instr{{Op: vm.SET, A: 1, Imm: 1}, {Op: vm.SET, A: 2, Imm: 100}, {Op: vm.SHL, A: 1, B: 1, C: 2},
+		{Op: vm.STORE, A: 1, Imm: 0}, {Op: vm.HALT}}, 10_000, 0)
+	w.Step()
+	if s := w.Stats(); s.MemoryCosts != 0 {
+		t.Fatalf("memory paid before it was written: %+v", s)
+	}
+	w.Step()
+	w.Step()
+	if s := w.Stats(); s.MemoryCosts != 2*12 {
+		t.Fatalf("memory costs %d; want 24", s.MemoryCosts)
+	}
+	checkInvariants(t, w)
+}
+
+// The execution phase does not depend on the order of runs.
+func TestOrderIndependence(t *testing.T) {
+	run := func(perm uint64) string {
+		w, _, _ := activeWorld(t)
+		if perm != 0 {
+			w.permuteRuns = rand.New(rand.NewPCG(perm, perm))
+		}
+		for i := 0; i < 120; i++ {
+			if err := w.Step(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if w.Stats().Births == 0 {
+			t.Fatal("no births")
+		}
+		return w.StateHash()
+	}
+	want := run(0)
+	for _, p := range []uint64{1, 2, 3} {
+		if run(p) != want {
+			t.Fatalf("permutation %d changed the world", p)
+		}
 	}
 }
 
@@ -446,21 +577,24 @@ func TestEventSinkErrorStopsStep(t *testing.T) {
 func TestAtAndOrganisms(t *testing.T) {
 	w, _, _ := newWorld(t, smallConfig())
 	for _, o := range w.Organisms() {
-		got, ok := w.At(o.X, o.Y)
+		got, ok := w.At(o.Slot)
 		if !ok || got.ID != o.ID {
-			t.Fatalf("At(%d,%d)", o.X, o.Y)
+			t.Fatalf("At(%d)", o.Slot)
 		}
 	}
-	if _, ok := w.At(-1, 0); ok {
-		t.Fatal("At outside the field")
+	if _, ok := w.At(-1); ok {
+		t.Fatal("At outside the slots")
 	}
-	if w.Config().Width != 12 {
+	if _, ok := w.At(120); ok {
+		t.Fatal("At outside the slots")
+	}
+	if w.Config().Slots != 120 {
 		t.Fatal("Config")
 	}
 }
 
 // A sink error in the middle of a tick leaves the world consistent: the
-// organisms killed so far are gone from the alive list and the grid.
+// organisms killed so far are gone from the alive list and the slots.
 func TestStepErrorKeepsWorldConsistent(t *testing.T) {
 	var led bytes.Buffer
 	ev, _ := evaluator.New(evaluator.DefaultConfig, ledger.NewWriter(&led, nil), fixed, nil)
@@ -483,13 +617,13 @@ func TestStepErrorKeepsWorldConsistent(t *testing.T) {
 // never takes more than the organism has.
 func TestEvaluationLimitedByEnergy(t *testing.T) {
 	cfg := smallConfig()
-	cfg.Upkeep = 0
+	cfg.Upkeep, cfg.GenomeUpkeep = 0, 0
 	evc := evaluator.DefaultConfig
 	evc.RecordReward = 0
 	w, _, led := emptyWorldWith(t, cfg, evc)
 	// Fuel 5 leaves 95 energy; evaluating 27 costs more, so 63 is never judged.
 	place(w, []vm.Instr{{Op: vm.SET, A: 1, Imm: 27}, {Op: vm.SUBMIT, A: 1}, {Op: vm.SET, A: 1, Imm: 63},
-		{Op: vm.SUBMIT, A: 1}, {Op: vm.HALT}}, 100, 0, 0)
+		{Op: vm.SUBMIT, A: 1}, {Op: vm.HALT}}, 100, 0)
 	w.Step()
 	s := w.Stats()
 	if s.Population != 0 || s.Costs != 100 || s.Dissipated != 0 {
@@ -508,23 +642,11 @@ func TestEvaluationLimitedByEnergy(t *testing.T) {
 
 	// Energy exactly used up by the VM: no evaluation, death by energy.
 	w2, sink, led2 := emptyWorld(t, cfg)
-	place(w2, []vm.Instr{{Op: vm.SET, A: 1, Imm: 27}, {Op: vm.SUBMIT, A: 1}, {Op: vm.HALT}}, 3, 0, 0)
+	place(w2, []vm.Instr{{Op: vm.SET, A: 1, Imm: 27}, {Op: vm.SUBMIT, A: 1}, {Op: vm.HALT}}, 3, 0)
 	w2.Step()
 	last := sink.events[len(sink.events)-1]
 	if led2.Len() != 0 || last.Kind != EventDeath || last.Cause != CauseEnergy {
 		t.Fatalf("ledger %d bytes, last event %+v", led2.Len(), last)
-	}
-}
-
-func TestNeighboursUnique(t *testing.T) {
-	for _, tc := range []struct{ w, h, want int }{{1, 1, 0}, {2, 1, 1}, {2, 2, 3}, {3, 2, 5}, {3, 3, 8}} {
-		cfg := smallConfig()
-		cfg.Width, cfg.Height, cfg.InitialPopulation = tc.w, tc.h, 1
-		w, _, _ := newWorld(t, cfg)
-		got := w.neighbours(0, 0)
-		if len(got) != tc.want {
-			t.Errorf("%dx%d: %v", tc.w, tc.h, got)
-		}
 	}
 }
 
@@ -585,10 +707,10 @@ func TestImmigration(t *testing.T) {
 	}
 }
 
-// Immigrants fill at most the free cells.
+// Immigrants fill at most the free slots.
 func TestImmigrationFullField(t *testing.T) {
 	cfg := smallConfig()
-	cfg.Width, cfg.Height, cfg.InitialPopulation, cfg.MinPopulation = 3, 3, 9, 9
+	cfg.Slots, cfg.InitialPopulation, cfg.MinPopulation = 9, 9, 9
 	cfg.MaxAge = 1 // all 9 die on every tick and are replaced
 	w, _, _ := newWorld(t, cfg)
 	for i := 0; i < 3; i++ {
@@ -640,18 +762,18 @@ func replayLog(t *testing.T, w *World, events []Event) {
 	for _, e := range events {
 		switch e.Kind {
 		case EventFound, EventImmigrate:
-			if e.Founder != e.Organism || e.Generation != 0 {
+			if e.Founder != e.Organism || e.Generation != 0 || (e.Tick > 0 || e.Kind == EventImmigrate) && e.Genome.Hash() != e.GenomeHash {
 				t.Fatalf("founder event %+v", e)
 			}
 			living[e.Organism] = info{e.Organism, 0}
 		case EventBirth:
 			p, ok := living[e.Parent]
-			if !ok || e.Founder != p.founder || e.Generation != p.generation+1 || len(e.Mutations) == 0 {
+			if !ok || e.Founder != p.founder || e.Generation != p.generation+1 || e.Genome.Hash() != e.GenomeHash {
 				t.Fatalf("birth %+v: parent %+v (alive %v)", e, p, ok)
 			}
 			living[e.Organism] = info{p.founder, e.Generation}
 		case EventDeath:
-			if _, ok := living[e.Organism]; !ok || (e.Cause != CauseEnergy && e.Cause != CauseAge) {
+			if _, ok := living[e.Organism]; !ok || (e.Cause != CauseEnergy && e.Cause != CauseAge) || e.Life == nil {
 				t.Fatalf("death of unknown organism or bad cause: %+v", e)
 			}
 			delete(living, e.Organism)
@@ -716,9 +838,9 @@ func TestSubmissionCounters(t *testing.T) {
 	w, _, _ := emptyWorld(t, cfg)
 	// a submits 27 and 31 every tick, b submits 27 and an even number.
 	a := place(w, []vm.Instr{{Op: vm.SET, A: 1, Imm: 27}, {Op: vm.SUBMIT, A: 1},
-		{Op: vm.SET, A: 1, Imm: 31}, {Op: vm.SUBMIT, A: 1}, {Op: vm.HALT}}, 50_000, 1, 1)
+		{Op: vm.SET, A: 1, Imm: 31}, {Op: vm.SUBMIT, A: 1}, {Op: vm.HALT}}, 50_000, 13)
 	b := place(w, []vm.Instr{{Op: vm.SET, A: 1, Imm: 27}, {Op: vm.SUBMIT, A: 1},
-		{Op: vm.SET, A: 1, Imm: 1000}, {Op: vm.SUBMIT, A: 1}, {Op: vm.HALT}}, 50_000, 5, 5)
+		{Op: vm.SET, A: 1, Imm: 1000}, {Op: vm.SUBMIT, A: 1}, {Op: vm.HALT}}, 50_000, 65)
 	for i := 0; i < 3; i++ {
 		if err := w.Step(); err != nil {
 			t.Fatal(err)
@@ -744,7 +866,7 @@ func TestCandidates(t *testing.T) {
 	evc.Budget = 50 // first_descent_time(27) = 96, (7) = 11
 	w, sink, _ := emptyWorldWith(t, cfg, evc)
 	place(w, []vm.Instr{{Op: vm.SET, A: 1, Imm: 27}, {Op: vm.SUBMIT, A: 1},
-		{Op: vm.SET, A: 1, Imm: 7}, {Op: vm.SUBMIT, A: 1}, {Op: vm.HALT}}, 50_000, 2, 2)
+		{Op: vm.SET, A: 1, Imm: 7}, {Op: vm.SUBMIT, A: 1}, {Op: vm.HALT}}, 50_000, 26)
 	for i := 0; i < 3; i++ {
 		if err := w.Step(); err != nil {
 			t.Fatal(err)

@@ -11,8 +11,8 @@ import (
 // Event kinds.
 const (
 	EventFound     = "found"     // founder placed at tick 0
-	EventImmigrate = "immigrate" // random founder added to keep MinPopulation
-	EventBirth     = "birth"     // child born; Mutations lists the applied mutations
+	EventImmigrate = "immigrate" // random founder added to keep MinPopulation (tests only)
+	EventBirth     = "birth"     // child born; Mutations lists the applied mutations (none for an exact copy)
 	EventDeath     = "death"     // organism died; Cause says why
 	EventRecord    = "record"    // organism set a niche record (also in the discovery ledger)
 	EventCandidate = "candidate" // new number did not descend within the evaluator budget; Number holds it
@@ -34,14 +34,27 @@ type Event struct {
 	Founder    uint64            `json:"founder"`
 	Generation uint64            `json:"generation"`
 	GenomeHash string            `json:"genome_hash,omitempty"`
-	X          int               `json:"x"`
-	Y          int               `json:"y"`
+	Slot       int               `json:"slot"`
 	Energy     int64             `json:"energy"`
 	Age        uint64            `json:"age,omitempty"`
 	Cause      string            `json:"cause,omitempty"`
 	Mutations  []genome.Mutation `json:"mutations,omitempty"`
 	Record     *RecordRef        `json:"record,omitempty"`
 	Number     string            `json:"number,omitempty"` // decimal, for EventCandidate
+	Life       *Life             `json:"life,omitempty"`   // summary of the life, for EventDeath
+
+	// Genome is the new organism's genome in found, immigrate and birth
+	// events, for genome archives. It is not written to the event log.
+	Genome genome.Genome `json:"-"`
+}
+
+// Life summarizes the life of a dead organism (ARCH 17.1, item 3).
+type Life struct {
+	Born      uint64 `json:"born"`
+	Records   int    `json:"records"`
+	Submitted uint64 `json:"submitted"`
+	Earned    int64  `json:"earned"`
+	Children  uint64 `json:"children"`
 }
 
 // RecordRef points to a discovery ledger record.
@@ -54,7 +67,7 @@ type RecordRef struct {
 
 func recordEvent(tick uint64, o *Organism, r ledger.Record) Event {
 	return Event{Tick: tick, Kind: EventRecord, Organism: o.ID, Parent: o.Parent, Founder: o.Founder,
-		Generation: o.Generation, GenomeHash: o.GenomeHash, X: o.X, Y: o.Y, Energy: o.Energy,
+		Generation: o.Generation, GenomeHash: o.GenomeHash, Slot: o.Slot, Energy: o.Energy,
 		Record: &RecordRef{Seq: r.Seq, Metric: r.Metric, Start: r.Start, Value: r.Value}}
 }
 

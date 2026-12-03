@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"encoding/hex"
 	"encoding/json"
 
 	"github.com/andysu/collatz-game/ecosystem"
@@ -43,10 +44,22 @@ type Window struct {
 	Costs       int64  `json:"costs"`
 	Immigration int64  `json:"immigration"` // energy given to immigrants
 	Dissipated  int64  `json:"dissipated"`  // energy held by organisms when they died
+	Overflow    int64  `json:"overflow"`    // energy above the cap, dissipated
+
+	// Components of Costs.
+	ComputeCosts      int64 `json:"compute_costs"`
+	UpkeepCosts       int64 `json:"upkeep_costs"`
+	MemoryCosts       int64 `json:"memory_costs"`
+	VerifyCosts       int64 `json:"verify_costs"`
+	ReproductionCosts int64 `json:"reproduction_costs"`
+
+	FailedBirths uint64 `json:"failed_births"` // births prevented by a full population
+	AgeDeaths    uint64 `json:"age_deaths"`    // deaths at max_age; the rest ran out of energy
 }
 
 // The change of alive_energy between two lines is exactly
-// immigration + rewards − costs − dissipated of the later line's window.
+// immigration + rewards − costs − dissipated − overflow of the later line's
+// window (docs/ARCH.md 14.5).
 
 // census counts the living organisms of w.
 type census struct {
@@ -100,6 +113,10 @@ func (m *metricsLog) write(w *ecosystem.World, niches int) error {
 			NewNumbers: s.NewNumbers - p.NewNumbers, Candidates: s.Candidates - p.Candidates,
 			Records: s.Records - p.Records, Rewards: s.Rewards - p.Rewards, Costs: s.Costs - p.Costs,
 			Immigration: s.Immigration - p.Immigration, Dissipated: s.Dissipated - p.Dissipated,
+			Overflow: s.Overflow - p.Overflow, ComputeCosts: s.ComputeCosts - p.ComputeCosts,
+			UpkeepCosts: s.UpkeepCosts - p.UpkeepCosts, MemoryCosts: s.MemoryCosts - p.MemoryCosts,
+			VerifyCosts: s.VerifyCosts - p.VerifyCosts, ReproductionCosts: s.ReproductionCosts - p.ReproductionCosts,
+			FailedBirths: s.FailedBirths - p.FailedBirths, AgeDeaths: s.AgeDeaths - p.AgeDeaths,
 		},
 	}
 	m.prev, m.written = s, true
@@ -128,4 +145,29 @@ func (c candidateLog) Emit(e ecosystem.Event) error {
 		return nil
 	}
 	return c.enc.Encode(Candidate{Tick: e.Tick, Number: e.Number, Budget: c.budget, Organism: e.Organism, GenomeHash: e.GenomeHash})
+}
+
+// GenomeEntry is one line of genomes.jsonl: a genome seen for the first time
+// in the run. Together with the event log (genome_hash of every organism and
+// the summary of each life in death events) it is the archive of the dead
+// (docs/ARCH.md 17.1, item 3).
+type GenomeEntry struct {
+	Tick   uint64 `json:"tick"`
+	Hash   string `json:"hash"`
+	Length int    `json:"length"`
+	Code   string `json:"code"` // hex of the canonical encoding (genome.Decode reads it)
+}
+
+// genomeLog writes every genome of found, immigrate and birth events once.
+type genomeLog struct {
+	enc  *json.Encoder
+	seen map[string]bool
+}
+
+func (g *genomeLog) Emit(e ecosystem.Event) error {
+	if len(e.Genome.Code) == 0 || g.seen[e.GenomeHash] {
+		return nil
+	}
+	g.seen[e.GenomeHash] = true
+	return g.enc.Encode(GenomeEntry{Tick: e.Tick, Hash: e.GenomeHash, Length: len(e.Genome.Code), Code: hex.EncodeToString(e.Genome.Encode())})
 }

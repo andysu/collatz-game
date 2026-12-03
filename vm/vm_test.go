@@ -340,10 +340,10 @@ func TestDeterminism(t *testing.T) {
 // reach files, network, processes or the ledger.
 func TestNoSideChannels(t *testing.T) {
 	allowed := map[string]bool{
-		"encoding/binary":                       true,
-		"math/big":                              true,
-		"math/bits":                             true,
-		"math/rand/v2":                          true,
+		"encoding/binary":                        true,
+		"math/big":                               true,
+		"math/bits":                              true,
+		"math/rand/v2":                           true,
 		"github.com/andysu/collatz-game/collatz": true,
 	}
 	files, _ := filepath.Glob("*.go")
