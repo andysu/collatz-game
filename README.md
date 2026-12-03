@@ -8,7 +8,7 @@
 
 ### Стан
 
-Реалізовано фазу 0: математичне ядро та журнал відкриттів. Фаза 1 (перший живий світ) у роботі: готові віртуальна машина організмів і геноми з мутаціями; оцінювач, екосистема й веб-спостерігач ще не реалізовані. Концепція, математичні визначення та архітектурні вимоги описані в [HANDOFF.md](HANDOFF.md), план робіт — у [TODO.md](TODO.md).
+Реалізовано фазу 0: математичне ядро та журнал відкриттів. Фаза 1 (перший живий світ) у роботі: готові віртуальна машина організмів, геноми з мутаціями та довірений оцінювач; екосистема й веб-спостерігач ще не реалізовані. Концепція, математичні визначення та архітектурні вимоги описані в [HANDOFF.md](HANDOFF.md), план робіт — у [TODO.md](TODO.md).
 
 ### Вимоги
 
@@ -60,12 +60,15 @@ go test ./...
 | `Writer.Append(r)` | Перевіряє запис, заповнює `schema`, `seq`, `prev_hash`, `hash`, записує рядок. Після помилки запису наступні виклики повертають `ErrWriterFailed` |
 | `ReadAll(r)` | Читає журнал і перевіряє кожен рядок; повертає записи до першої помилки з номером рядка |
 | `Reproduce(r)` | Заново обчислює значення запису через пакет `collatz` і порівнює із записаним |
+| `OpenFile(path)` | Відкриває або створює журнал на диску, перевіряє всі записи та зовнішній якір `<path>.head`, повертає наявні записи |
+| `File.Append(r)` | Додає запис, виконує `fsync` журналу й атомарно оновлює якір; якщо рядок записано, але не збережено надійно, повертає запис з `ErrNotDurable` і більше не приймає записів |
 
 Поля запису: `schema`, `seq`, `prev_hash`, `recorded_at` (UTC), `start`, `map` (`standard` / `accelerated`), `metric` (метрики розд. 10, крім `compute_cost` і `novelty_score`), `value`, `budget`, `status` (`empirical` / `candidate` / `counterexample` / `formally_proven`), `compute_cost`, `organism` (ідентифікатор, hash і версія геному, покоління, батьки, seed), `verifications`, `hash`.
 
 - `start` і `value` — десяткові рядки без знака й провідних нулів; `peak_ratio` — нескоротний дріб `p/q`; для `cycle_candidate` значення — довжина циклу.
 - `hash` — SHA-256 байтів рядка з порожнім полем `hash`; поле `hash` завжди останнє. Будь-яка зміна байтів рядка, видалення чи перестановка рядків усередині журналу та обрізаний останній рядок виявляються під час читання.
-- Обмеження: видалення останніх рядків цілком або переписування рядка разом з усіма наступними не виявляються без зовнішнього якоря — останніх `seq` і `hash`, збережених поза файлом журналу.
+- Якір `<path>.head` містить кількість записів і hash останнього. `OpenFile` виявляє видалені з кінця рядки, переписаний хвіст, відсутній або пошкоджений якір; рівно один незаякорений запис (збій між записом рядка й оновленням якоря) приймається.
+- Обмеження: якір лежить поруч із журналом і не підписаний — захищає від випадкових пошкоджень, а не від навмисної заміни обох файлів. Рядок, обірваний посередині, не відновлюється автоматично.
 - Статус `counterexample` дозволений лише для `cycle_candidate`.
 
 ### Пакет `vm`
@@ -92,6 +95,24 @@ go test ./...
 
 Види мутацій: `point` (опкод), `operand` (регістр), `constant` (крок ±1..8 або нове значення), `insert`, `delete`, `duplicate` (фрагмент до `MaxDupLen`). Вид обирається пропорційно вагам серед застосовних (на `MaxLen` немає вставки й дублювання, на `MinLen` — видалення). Перша мутація обов'язкова, кожна наступна — з імовірністю `ContinueProb`, не більше `MaxMutations`. Значення за замовчуванням — `DefaultConfig`.
 
+### Пакет `evaluator`
+
+Довірений оцінювач (HANDOFF.md, розд. 7, 9): вимірює числа, подані організмами, нараховує вартість, веде рекорди по нішах і записує нові рекорди в журнал.
+
+- `New(cfg, sink, now, prior)` — `sink` приймає записи (`*ledger.File` або `*ledger.Writer`), `prior` — наявні записи журналу, з яких відновлюються найкращі значення.
+- `Evaluate(submission)` повертає `Outcome{Cost, Reward, Records}`. Вартість списується завжди; при помилці `Outcome` теж треба застосувати — `Reward` і `Records` відповідають рівно тим записам, що дійшли до журналу.
+- Оцінюються лише непарні числа (для парного `n` перший спуск завжди 1, решта метрик зводиться до непарної частини); парне чи недодатне подання коштує `CostBase`.
+- Метрики: `first_descent_time`, `odd_first_descent_time`, `total_stopping_time`, `peak_ratio`. Рекорд — лише коли значення остаточне (спуск відбувся / траєкторія дійшла до 1) і строго кращий за поточний у ніші «метрика + бітова довжина / `BucketBits`». Значення 0 кроків і `peak_ratio ≤ 1` не нагороджуються.
+- Вартість: `CostBase + CostPerWordStep × (кроки стандартної + прискореної траєкторії) × слова піку`. Нагорода: `RecordReward` за рекорд. Кожен рекорд перед записом перевіряється через `ledger.Reproduce`.
+
+| Параметр | За замовчуванням |
+|---|---|
+| `budget` | 20 000 кроків |
+| `bucket_bits` | 1 |
+| `cost_base` | 10 |
+| `cost_per_word_step` | 1 |
+| `record_reward` | 5 000 |
+
 ### Структура
 
 | Шлях | Призначення |
@@ -100,6 +121,7 @@ go test ./...
 | `ledger/` | Журнал відкриттів: формат запису, запис і читання з перевіркою, відтворення, тести |
 | `vm/` | Віртуальна машина організмів, тести й fuzz-тест |
 | `genome/` | Геноми: генерація, мутації, hash, серіалізація, тести |
+| `evaluator/` | Довірений оцінювач: метрики, ніші, вартість, нагороди, тести |
 | `docs/vm.md` | Інструкції, вартість і ліміти VM |
 | `HANDOFF.md` | Концепція, математичні визначення, архітектура та план фаз |
 | `TODO.md` | Пункти роботи та їхня історія |
@@ -111,7 +133,7 @@ A closed digital environment in which a population of program organisms evolves 
 
 ### Status
 
-Phase 0 is implemented: the mathematical core and the discovery ledger. Phase 1 (the first living world) is in progress: the organism virtual machine and genomes with mutations are done; the evaluator, the ecosystem and the web observer are not implemented yet. The concept, mathematical definitions and architecture requirements are in [HANDOFF.md](HANDOFF.md) (Ukrainian); the work plan is in [TODO.md](TODO.md) (Ukrainian).
+Phase 0 is implemented: the mathematical core and the discovery ledger. Phase 1 (the first living world) is in progress: the organism virtual machine, genomes with mutations and the trusted evaluator are done; the ecosystem and the web observer are not implemented yet. The concept, mathematical definitions and architecture requirements are in [HANDOFF.md](HANDOFF.md) (Ukrainian); the work plan is in [TODO.md](TODO.md) (Ukrainian).
 
 ### Requirements
 
@@ -163,12 +185,15 @@ Append-only discovery ledger (HANDOFF.md, sections 9, 10): one JSON object per l
 | `Writer.Append(r)` | Validates the record, fills `schema`, `seq`, `prev_hash`, `hash` and writes one line. After a write error later calls return `ErrWriterFailed` |
 | `ReadAll(r)` | Reads the ledger and verifies every line; returns the records before the first error, with the line number |
 | `Reproduce(r)` | Recomputes the record value with the `collatz` package and compares it with the stored one |
+| `OpenFile(path)` | Opens or creates a ledger on disk, verifies every record and the external anchor `<path>.head`, returns the existing records |
+| `File.Append(r)` | Appends a record, `fsync`s the ledger and atomically updates the anchor; if the line was written but not made durable, returns the record with `ErrNotDurable` and accepts no further records |
 
 Record fields: `schema`, `seq`, `prev_hash`, `recorded_at` (UTC), `start`, `map` (`standard` / `accelerated`), `metric` (section 10 metrics except `compute_cost` and `novelty_score`), `value`, `budget`, `status` (`empirical` / `candidate` / `counterexample` / `formally_proven`), `compute_cost`, `organism` (ID, genome hash and version, generation, parents, seed), `verifications`, `hash`.
 
 - `start` and `value` are decimal strings without sign or leading zeros; `peak_ratio` is a reduced fraction `p/q`; for `cycle_candidate` the value is the cycle length.
 - `hash` is the SHA-256 of the line bytes with an empty `hash` field; `hash` is always the last field. Any change to a line's bytes, removed or reordered lines inside the ledger, and a cut-off last line are detected on read.
-- Limitation: removing whole lines from the end, or rewriting a line together with all lines after it, is not detected without an external anchor — the last `seq` and `hash` stored outside the ledger file.
+- The anchor `<path>.head` holds the record count and the hash of the last record. `OpenFile` detects lines removed from the end, a rewritten tail, and a missing or damaged anchor; exactly one unanchored record (a crash between writing a line and updating the anchor) is accepted.
+- Limitations: the anchor sits next to the ledger and is not signed — it protects against accidental damage, not a deliberate replacement of both files. A line cut off in the middle is not repaired automatically.
 - Status `counterexample` is allowed only for `cycle_candidate`.
 
 ### Package `vm`
@@ -195,6 +220,24 @@ Organism genomes — programs for `vm` (HANDOFF.md, sections 5, 6.1).
 
 Mutation kinds: `point` (opcode), `operand` (register), `constant` (step ±1..8 or a new value), `insert`, `delete`, `duplicate` (segment up to `MaxDupLen`). A kind is drawn in proportion to its weight among the applicable ones (no insert or duplicate at `MaxLen`, no delete at `MinLen`). The first mutation is mandatory, each further one follows with probability `ContinueProb`, at most `MaxMutations`. Defaults are in `DefaultConfig`.
 
+### Package `evaluator`
+
+Trusted evaluator (HANDOFF.md, sections 7, 9): measures numbers submitted by organisms, charges the cost, keeps per-niche records and writes new records to the ledger.
+
+- `New(cfg, sink, now, prior)` — `sink` receives records (`*ledger.File` or `*ledger.Writer`), `prior` are the existing ledger records from which the best values are rebuilt.
+- `Evaluate(submission)` returns `Outcome{Cost, Reward, Records}`. The cost is always charged; on error the `Outcome` must still be applied — `Reward` and `Records` match exactly the records that reached the ledger.
+- Only odd numbers are measured (for even `n` the first descent is always 1 and the other metrics reduce to the odd part); an even or non-positive submission costs `CostBase`.
+- Metrics: `first_descent_time`, `odd_first_descent_time`, `total_stopping_time`, `peak_ratio`. A record is set only when the value is final (the descent happened / the trajectory reached 1) and strictly better than the current one in the niche "metric + bit length / `BucketBits`". Zero-step values and `peak_ratio ≤ 1` are not rewarded.
+- Cost: `CostBase + CostPerWordStep × (standard + accelerated steps) × peak words`. Reward: `RecordReward` per record. Every record is checked with `ledger.Reproduce` before it is written.
+
+| Parameter | Default |
+|---|---|
+| `budget` | 20,000 steps |
+| `bucket_bits` | 1 |
+| `cost_base` | 10 |
+| `cost_per_word_step` | 1 |
+| `record_reward` | 5,000 |
+
 ### Layout
 
 | Path | Purpose |
@@ -203,6 +246,7 @@ Mutation kinds: `point` (opcode), `operand` (register), `constant` (step ±1..8 
 | `ledger/` | Discovery ledger: record format, verified writing and reading, reproduction, tests |
 | `vm/` | Organism virtual machine, tests and fuzz test |
 | `genome/` | Genomes: generation, mutation, hash, serialization, tests |
+| `evaluator/` | Trusted evaluator: metrics, niches, cost, rewards, tests |
 | `docs/vm.md` | VM instructions, costs and limits |
 | `HANDOFF.md` | Concept, mathematical definitions, architecture and phase plan |
 | `TODO.md` | Work items and their history |
