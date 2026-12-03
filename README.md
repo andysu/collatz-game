@@ -8,7 +8,7 @@
 
 ### Стан
 
-Реалізовано фазу 0: математичне ядро та журнал відкриттів. Фаза 1 (перший живий світ) у роботі: готова віртуальна машина організмів; геноми, оцінювач, екосистема й веб-спостерігач ще не реалізовані. Концепція, математичні визначення та архітектурні вимоги описані в [HANDOFF.md](HANDOFF.md), план робіт — у [TODO.md](TODO.md).
+Реалізовано фазу 0: математичне ядро та журнал відкриттів. Фаза 1 (перший живий світ) у роботі: готові віртуальна машина організмів і геноми з мутаціями; оцінювач, екосистема й веб-спостерігач ще не реалізовані. Концепція, математичні визначення та архітектурні вимоги описані в [HANDOFF.md](HANDOFF.md), план робіт — у [TODO.md](TODO.md).
 
 ### Вимоги
 
@@ -77,6 +77,21 @@ go test ./...
 - Будь-яка послідовність інструкцій — коректна програма; ціна інструкції росте з розміром операндів; ліміти: паливо, кроки, розмір значення в бітах, кількість `SUBMIT`.
 - Пакет не має доступу до файлів, мережі, журналу чи оцінювача.
 
+### Пакет `genome`
+
+Геноми організмів — програми для `vm` (HANDOFF.md, розд. 5, 6.1).
+
+| Функція | Що робить |
+|---|---|
+| `Random(cfg, rng)` | Випадковий канонічний геном довжиною від `MinLen` до `InitMaxLen` |
+| `Mutate(parent, cfg, rng)` | Нащадок-копія з мутаціями та їхній список (вид, позиція, довжина); батько не змінюється |
+| `Encode()` / `Decode(data)` | Двійковий формат: байт версії, далі 12 байтів на інструкцію |
+| `Hash()` | SHA-256 закодованого геному |
+| `String()` | Дизасемблер, одна інструкція на рядок |
+| `Validate(cfg)`, `Config.Validate()` | Перевірка канонічності геному й узгодженості конфігурації |
+
+Види мутацій: `point` (опкод), `operand` (регістр), `constant` (крок ±1..8 або нове значення), `insert`, `delete`, `duplicate` (фрагмент до `MaxDupLen`). Вид обирається пропорційно вагам серед застосовних (на `MaxLen` немає вставки й дублювання, на `MinLen` — видалення). Перша мутація обов'язкова, кожна наступна — з імовірністю `ContinueProb`, не більше `MaxMutations`. Значення за замовчуванням — `DefaultConfig`.
+
 ### Структура
 
 | Шлях | Призначення |
@@ -84,6 +99,7 @@ go test ./...
 | `collatz/` | Математичне ядро: функції, метрики, детектор циклів, блоковий перехід, тести |
 | `ledger/` | Журнал відкриттів: формат запису, запис і читання з перевіркою, відтворення, тести |
 | `vm/` | Віртуальна машина організмів, тести й fuzz-тест |
+| `genome/` | Геноми: генерація, мутації, hash, серіалізація, тести |
 | `docs/vm.md` | Інструкції, вартість і ліміти VM |
 | `HANDOFF.md` | Концепція, математичні визначення, архітектура та план фаз |
 | `TODO.md` | Пункти роботи та їхня історія |
@@ -95,7 +111,7 @@ A closed digital environment in which a population of program organisms evolves 
 
 ### Status
 
-Phase 0 is implemented: the mathematical core and the discovery ledger. Phase 1 (the first living world) is in progress: the organism virtual machine is done; genomes, the evaluator, the ecosystem and the web observer are not implemented yet. The concept, mathematical definitions and architecture requirements are in [HANDOFF.md](HANDOFF.md) (Ukrainian); the work plan is in [TODO.md](TODO.md) (Ukrainian).
+Phase 0 is implemented: the mathematical core and the discovery ledger. Phase 1 (the first living world) is in progress: the organism virtual machine and genomes with mutations are done; the evaluator, the ecosystem and the web observer are not implemented yet. The concept, mathematical definitions and architecture requirements are in [HANDOFF.md](HANDOFF.md) (Ukrainian); the work plan is in [TODO.md](TODO.md) (Ukrainian).
 
 ### Requirements
 
@@ -164,6 +180,21 @@ Virtual machine that runs organism genomes: linear register bytecode over big in
 - Any instruction sequence is a valid program; an instruction's price grows with operand size; limits: fuel, steps, value size in bits, number of `SUBMIT`s.
 - The package has no access to files, network, the ledger or the evaluator.
 
+### Package `genome`
+
+Organism genomes — programs for `vm` (HANDOFF.md, sections 5, 6.1).
+
+| Function | What it does |
+|---|---|
+| `Random(cfg, rng)` | Random canonical genome with length from `MinLen` to `InitMaxLen` |
+| `Mutate(parent, cfg, rng)` | Mutated child copy and the list of mutations (kind, position, length); the parent is not changed |
+| `Encode()` / `Decode(data)` | Binary format: a version byte, then 12 bytes per instruction |
+| `Hash()` | SHA-256 of the encoded genome |
+| `String()` | Disassembly, one instruction per line |
+| `Validate(cfg)`, `Config.Validate()` | Checks that a genome is canonical and a configuration is consistent |
+
+Mutation kinds: `point` (opcode), `operand` (register), `constant` (step ±1..8 or a new value), `insert`, `delete`, `duplicate` (segment up to `MaxDupLen`). A kind is drawn in proportion to its weight among the applicable ones (no insert or duplicate at `MaxLen`, no delete at `MinLen`). The first mutation is mandatory, each further one follows with probability `ContinueProb`, at most `MaxMutations`. Defaults are in `DefaultConfig`.
+
 ### Layout
 
 | Path | Purpose |
@@ -171,6 +202,7 @@ Virtual machine that runs organism genomes: linear register bytecode over big in
 | `collatz/` | Mathematical core: functions, metrics, cycle detector, block transition, tests |
 | `ledger/` | Discovery ledger: record format, verified writing and reading, reproduction, tests |
 | `vm/` | Organism virtual machine, tests and fuzz test |
+| `genome/` | Genomes: generation, mutation, hash, serialization, tests |
 | `docs/vm.md` | VM instructions, costs and limits |
 | `HANDOFF.md` | Concept, mathematical definitions, architecture and phase plan |
 | `TODO.md` | Work items and their history |
