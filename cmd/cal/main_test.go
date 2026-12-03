@@ -3,12 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/andysu/colatz-game/runner"
+	"github.com/andysu/colatz-game/visualizer"
 )
 
 func call(t *testing.T, args ...string) (int, string, string) {
@@ -101,5 +107,65 @@ func TestSameSecondRuns(t *testing.T) {
 	entries, _ := os.ReadDir(runs)
 	if len(entries) != 3 {
 		t.Fatalf("%d run directories", len(entries))
+	}
+}
+
+// syncBuffer is a bytes.Buffer safe for one writer and one reader.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+func TestServe(t *testing.T) {
+	if code, _, errOut := call(t, "-serve", "0.0.0.0:0", "-runs", t.TempDir()); code != exitUsage || !strings.Contains(errOut, "127.0.0.1") {
+		t.Fatalf("non-loopback address: exit %d, %q", code, errOut)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out, errOut syncBuffer
+	exit := make(chan int, 1)
+	go func() {
+		exit <- run(ctx, []string{"-serve", "127.0.0.1:0", "-ticks", "3", "-tick-delay", "1ms", "-every", "0", "-runs", t.TempDir()}, &out, &errOut)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(out.String(), "Ctrl+C to exit") {
+		if time.Now().After(deadline) {
+			t.Fatalf("no final message:\n%s%s", out.String(), errOut.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	m := regexp.MustCompile(`observer: (http://127\.0\.0\.1:\d+)/`).FindStringSubmatch(out.String())
+	if m == nil {
+		t.Fatalf("no observer address:\n%s", out.String())
+	}
+	res, err := http.Get(m[1] + "/api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snap visualizer.Snapshot
+	json.NewDecoder(res.Body).Decode(&snap)
+	res.Body.Close()
+	if snap.Stats.Tick != 3 || snap.Stopped != runner.StopTicks {
+		t.Fatalf("final state: tick %d, stopped %q", snap.Stats.Tick, snap.Stopped)
+	}
+	cancel()
+	select {
+	case code := <-exit:
+		if code != exitOK {
+			t.Fatalf("exit %d: %s", code, errOut.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cal did not exit after Ctrl+C")
+	}
+	if _, err := http.Get(m[1] + "/api/state"); err == nil {
+		t.Fatal("observer still serving after exit")
 	}
 }

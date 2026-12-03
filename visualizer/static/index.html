@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CAL — спостерігач</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <h1>CAL <span class="sub">спостерігач</span></h1>
+  <p id="status" class="status" role="status" aria-atomic="true">Підключення…</p>
+  <button id="pause" type="button" aria-pressed="false">Призупинити оновлення</button>
+</header>
+
+<section class="stats" aria-label="Лічильники світу">
+  <dl>
+    <div><dt>Тік</dt><dd id="s-tick">—</dd></div>
+    <div><dt>Популяція</dt><dd id="s-population">—</dd></div>
+    <div><dt>Родини</dt><dd id="s-families">—</dd></div>
+    <div><dt>Народження</dt><dd id="s-births">—</dd></div>
+    <div><dt>Смерті</dt><dd id="s-deaths">—</dd></div>
+    <div><dt>Іммігранти</dt><dd id="s-immigrants">—</dd></div>
+    <div><dt>Рекорди</dt><dd id="s-records">—</dd></div>
+    <div><dt>Ніші</dt><dd id="s-niches">—</dd></div>
+  </dl>
+</section>
+
+<main class="layout">
+  <section class="panel field-panel" aria-labelledby="field-title">
+    <h2 id="field-title">Поле</h2>
+    <div class="field-wrap">
+      <canvas id="field" tabindex="0" role="img"
+        aria-describedby="field-help"></canvas>
+    </div>
+    <p id="field-help" class="help">Клітинка з рамкою — організм; колір — родина (засновник), яскравість — енергія. Крапка — та сама родина, що й у вибраного організму. Клік або стрілки й Enter — вибрати клітинку.</p>
+    <div class="legend" aria-hidden="true">
+      <span>енергія 0</span><span class="ramp"></span><span id="legend-max">поріг розмноження</span>
+    </div>
+  </section>
+
+  <section class="panel detail-panel" aria-labelledby="detail-title">
+    <h2 id="detail-title">Організм</h2>
+    <div id="detail" class="detail"><p class="muted">Виберіть клітинку на полі.</p></div>
+  </section>
+
+  <section class="panel records-panel" aria-labelledby="records-title">
+    <h2 id="records-title">Рекорди</h2>
+    <div class="table-wrap" tabindex="0" aria-labelledby="records-title">
+      <table>
+        <thead><tr><th scope="col">Тік</th><th scope="col">Метрика</th><th scope="col">Число</th><th scope="col">Значення</th><th scope="col">Організм</th></tr></thead>
+        <tbody id="records"><tr><td colspan="5" class="muted">Рекордів ще немає.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel events-panel" aria-labelledby="events-title">
+    <h2 id="events-title">Події</h2>
+    <ol id="events" class="events" role="log" aria-live="off" tabindex="0" aria-labelledby="events-title"></ol>
+  </section>
+</main>
+</body>
+</html>

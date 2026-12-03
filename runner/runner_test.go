@@ -84,7 +84,7 @@ func TestRunWritesResults(t *testing.T) {
 	cfg := shortConfig()
 	dir := filepath.Join(t.TempDir(), DirName(cfg.World.Seed, fixed()))
 	var progress bytes.Buffer
-	sum, err := Run(context.Background(), cfg, dir, fixed, &progress, 10)
+	sum, err := Run(context.Background(), cfg, dir, Options{Now: fixed, Progress: &progress, Every: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestRunWritesResults(t *testing.T) {
 	}
 
 	// The same directory cannot be reused.
-	if _, err := Run(context.Background(), cfg, dir, fixed, nil, 0); err == nil {
+	if _, err := Run(context.Background(), cfg, dir, Options{Now: fixed}); err == nil {
 		t.Fatal("existing run directory reused")
 	}
 }
@@ -150,7 +150,7 @@ func TestRunIsDeterministic(t *testing.T) {
 	base := t.TempDir()
 	read := func(name string) ([]byte, []byte) {
 		dir := filepath.Join(base, name)
-		if _, err := Run(context.Background(), cfg, dir, fixed, nil, 0); err != nil {
+		if _, err := Run(context.Background(), cfg, dir, Options{Now: fixed}); err != nil {
 			t.Fatal(err)
 		}
 		ev, _ := os.ReadFile(filepath.Join(dir, "events.jsonl"))
@@ -169,7 +169,7 @@ func TestRunStops(t *testing.T) {
 		cfg := shortConfig()
 		cfg.World.MinPopulation, cfg.World.MaxAge = 0, 2
 		dir := filepath.Join(t.TempDir(), "run")
-		sum, err := Run(context.Background(), cfg, dir, fixed, nil, 0)
+		sum, err := Run(context.Background(), cfg, dir, Options{Now: fixed})
 		if err != nil || sum.Stopped != StopExtinct || sum.Stats.Tick != 2 || sum.Stats.Population != 0 {
 			t.Fatalf("%+v, %v", sum, err)
 		}
@@ -181,7 +181,7 @@ func TestRunStops(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		dir := filepath.Join(t.TempDir(), "run")
-		sum, err := Run(ctx, shortConfig(), dir, fixed, nil, 0)
+		sum, err := Run(ctx, shortConfig(), dir, Options{Now: fixed})
 		if err != nil || sum.Stopped != StopInterrupted || sum.Stats.Tick != 0 || sum.Stats.Population != 40 {
 			t.Fatalf("%+v, %v", sum, err)
 		}
@@ -190,7 +190,7 @@ func TestRunStops(t *testing.T) {
 		cfg := shortConfig()
 		cfg.Ticks = 0
 		dir := filepath.Join(t.TempDir(), "run")
-		if _, err := Run(context.Background(), cfg, dir, fixed, nil, 0); !errors.Is(err, ErrInvalidConfig) {
+		if _, err := Run(context.Background(), cfg, dir, Options{Now: fixed}); !errors.Is(err, ErrInvalidConfig) {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(dir); !os.IsNotExist(err) {

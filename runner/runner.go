@@ -100,12 +100,34 @@ func DirName(seed uint64, start time.Time) string {
 	return fmt.Sprintf("%d-%s", seed, start.UTC().Format("20060102T150405Z"))
 }
 
+// Observer watches a run, e.g. the web observer. Emit receives every world
+// event; Observe is called after the world is created, after every tick and
+// once more when the run stops (stopped is then the stop reason, otherwise
+// ""). Both are called from the goroutine running the world, so Observe may
+// read the world; it must not keep references to its mutable state.
+type Observer interface {
+	ecosystem.EventSink
+	Observe(w *ecosystem.World, niches int, stopped string)
+}
+
+// Options are the optional settings of Run.
+type Options struct {
+	Now       func() time.Time // stamps ledger records; time.Now if nil
+	Progress  io.Writer        // progress lines; none if nil
+	Every     uint64           // ticks between progress lines; 0 disables them
+	Observer  Observer         // optional
+	TickDelay time.Duration    // pause after every tick, to watch the world
+}
+
 // Run creates dir (its parent must exist, dir itself must not) and runs the
-// world. now stamps ledger records. Every `every` ticks a progress line goes
-// to progress (every 0 or a nil writer disables this). Cancelling ctx stops
-// the run between ticks. The summary is written also when a tick fails.
-func Run(ctx context.Context, cfg Config, dir string, now func() time.Time, progress io.Writer, every uint64) (Summary, error) {
+// world. Cancelling ctx stops the run between ticks. The summary is written
+// also when a tick fails.
+func Run(ctx context.Context, cfg Config, dir string, opt Options) (Summary, error) {
 	sum := Summary{Dir: dir}
+	now := opt.Now
+	if now == nil {
+		now = time.Now
+	}
 	if err := cfg.Validate(); err != nil {
 		return sum, err
 	}
@@ -131,9 +153,16 @@ func Run(ctx context.Context, cfg Config, dir string, now func() time.Time, prog
 	if err != nil {
 		return sum, err
 	}
-	w, err := ecosystem.New(cfg.World, ev, ecosystem.NewJSONLSink(events))
+	var sink ecosystem.EventSink = ecosystem.NewJSONLSink(events)
+	if opt.Observer != nil {
+		sink = tee{sink, opt.Observer}
+	}
+	w, err := ecosystem.New(cfg.World, ev, sink)
 	if err != nil {
 		return sum, err
+	}
+	if opt.Observer != nil {
+		opt.Observer.Observe(w, ev.Niches(), "")
 	}
 
 	sum.Stopped = StopTicks
@@ -148,15 +177,27 @@ func Run(ctx context.Context, cfg Config, dir string, now func() time.Time, prog
 			sum.Error = runErr.Error()
 			break
 		}
+		if opt.Observer != nil {
+			opt.Observer.Observe(w, ev.Niches(), "")
+		}
 		s := w.Stats()
-		if progress != nil && every > 0 && s.Tick%every == 0 {
-			fmt.Fprintf(progress, "tick %d population %d births %d deaths %d immigrants %d records %d\n",
+		if opt.Progress != nil && opt.Every > 0 && s.Tick%opt.Every == 0 {
+			fmt.Fprintf(opt.Progress, "tick %d population %d births %d deaths %d immigrants %d records %d\n",
 				s.Tick, s.Population, s.Births, s.Deaths, s.Immigrants, s.Records)
 		}
 		if s.Population == 0 {
 			sum.Stopped = StopExtinct
 			break
 		}
+		if opt.TickDelay > 0 && t+1 < cfg.Ticks {
+			select {
+			case <-ctx.Done():
+			case <-time.After(opt.TickDelay):
+			}
+		}
+	}
+	if opt.Observer != nil {
+		opt.Observer.Observe(w, ev.Niches(), sum.Stopped)
 	}
 
 	sum.Stats = w.Stats()
@@ -178,6 +219,18 @@ func Run(ctx context.Context, cfg Config, dir string, now func() time.Time, prog
 		runErr = err
 	}
 	return sum, runErr
+}
+
+// tee sends events to the event log first and then to the observer. An
+// observer error is ignored: watching must not stop the run.
+type tee struct{ log, obs ecosystem.EventSink }
+
+func (t tee) Emit(e ecosystem.Event) error {
+	if err := t.log.Emit(e); err != nil {
+		return err
+	}
+	t.obs.Emit(e)
+	return nil
 }
 
 func writeJSON(path string, v any) error {

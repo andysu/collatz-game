@@ -8,7 +8,7 @@
 
 ### Стан
 
-Реалізовано фазу 0: математичне ядро та журнал відкриттів. Фаза 1 (перший живий світ) у роботі: готові віртуальна машина організмів, геноми з мутаціями, довірений оцінювач, екосистема та запуск без інтерфейсу (`cmd/cal`); веб-спостерігач ще не реалізований. Концепція, математичні визначення та архітектурні вимоги описані в [HANDOFF.md](HANDOFF.md), план робіт — у [TODO.md](TODO.md).
+Реалізовано фазу 0: математичне ядро та журнал відкриттів. Фаза 1 (перший живий світ) у роботі: готові віртуальна машина організмів, геноми з мутаціями, довірений оцінювач, екосистема, запуск без інтерфейсу (`cmd/cal`) і веб-спостерігач. Концепція, математичні визначення та архітектурні вимоги описані в [HANDOFF.md](HANDOFF.md), план робіт — у [TODO.md](TODO.md).
 
 ### Вимоги
 
@@ -145,11 +145,25 @@ go run ./cmd/cal -ticks 5000
 ```
 
 - `-config файл.json` — конфігурація; у файлі досить указати лише змінені значення, решта береться за замовчуванням. Невідомі поля, зайві дані й некоректні значення відхиляються. `-print-config` виводить повну конфігурацію (зручно як шаблон).
-- `-ticks N`, `-seed S` перекривають значення з конфігурації; `-every N` — рядок прогресу кожні N тіків (0 — без прогресу); `-runs тека` — куди писати результати (за замовчуванням `runs`).
+- `-serve 127.0.0.1:порт` вмикає веб-спостерігач (див. нижче). `-ticks N`, `-seed S` перекривають значення з конфігурації; `-every N` — рядок прогресу кожні N тіків (0 — без прогресу); `-runs тека` — куди писати результати (за замовчуванням `runs`).
 - Результати: `runs/<seed>-<UTC-час>/` (при збігу назви — суфікс `-2`, `-3`, …): `config.json` (фактична конфігурація), `ledger.jsonl` і `ledger.jsonl.head` (журнал відкриттів з якорем), `events.jsonl` (журнал подій), `summary.json` (підсумок: причина зупинки, лічильники, родини, найбільше покоління, ніші). Тека `runs/` не потрапляє в Git.
 - Зупинка: усі тіки, вимирання популяції або Ctrl+C (після поточного тіку, підсумок записується; другий Ctrl+C завершує процес одразу).
 - Коди виходу: 0 — виконано, 1 — помилка запуску, 2 — некоректні прапорці чи конфігурація, 130 — перервано.
 - Конфігурація має розділи `ticks`, `world` (параметри `ecosystem`, зокрема `vm`, `vm_costs`, `genome`) і `evaluator`. Окрім окремих меж, обмежено пам'ять повного поля: `width×height×max_len ≤ 2^25`, `width×height×mem_size ≤ 2^22`, `width×height×mem_size×max_bits ≤ 2^33`.
+
+### Веб-спостерігач (пакет `visualizer`)
+
+```bash
+go run ./cmd/cal -serve 127.0.0.1:8080 -ticks 5000
+```
+
+Сторінка `http://127.0.0.1:8080/` показує світ під час запуску; після завершення — фінальний стан, доки не натиснути Ctrl+C. Між тіками за замовчуванням 100 мс (`-tick-delay`, наприклад `-tick-delay 0`).
+
+- Поле: клітинка з рамкою — організм, колір — родина (засновник), яскравість — енергія відносно порога розмноження. Клік або стрілки й Enter вибирають клітинку; праворуч — деталі організму й код геному, крапкою позначено його родину.
+- Лічильники світу, таблиця рекордів (останні 100, найновіші зверху), стрічка подій (останні 150), кнопка «Призупинити оновлення».
+- Світла й темна теми за налаштуванням системи; без зовнішніх ресурсів; підтримувані ширини від 768 px (на 375 px таблиця рекордів прокручується вбік).
+- Сервер слухає лише `127.0.0.1`, приймає запити тільки з Host `127.0.0.1:порт` або `localhost:порт` і нічого у світі не змінює. API (GET): `/api/state`, `/api/organism/{id}`, `/api/records`, `/api/events`, `/api/stream` (SSE, не частіше ніж раз на 100 мс).
+- Пам'ять VM організмів сторінка не показує: її змінює горутина симуляції.
 
 ### Структура
 
@@ -162,7 +176,8 @@ go run ./cmd/cal -ticks 5000
 | `evaluator/` | Довірений оцінювач: метрики, ніші, вартість, нагороди, тести |
 | `ecosystem/` | Світ: поле, тік, енергія, розмноження, іммігранти, журнал подій, тести |
 | `runner/` | Конфігурація JSON і запуск світу з записом результатів, тести |
-| `cmd/cal/` | Команда запуску без інтерфейсу, тести |
+| `cmd/cal/` | Команда запуску (без інтерфейсу або з веб-спостерігачем), тести |
+| `visualizer/` | Веб-спостерігач: сервер, API, SSE, сторінка (`static/`), тести |
 | `docs/vm.md` | Інструкції, вартість і ліміти VM |
 | `HANDOFF.md` | Концепція, математичні визначення, архітектура та план фаз |
 | `TODO.md` | Пункти роботи та їхня історія |
@@ -174,7 +189,7 @@ A closed digital environment in which a population of program organisms evolves 
 
 ### Status
 
-Phase 0 is implemented: the mathematical core and the discovery ledger. Phase 1 (the first living world) is in progress: the organism virtual machine, genomes with mutations, the trusted evaluator, the ecosystem and the headless runner (`cmd/cal`) are done; the web observer is not implemented yet. The concept, mathematical definitions and architecture requirements are in [HANDOFF.md](HANDOFF.md) (Ukrainian); the work plan is in [TODO.md](TODO.md) (Ukrainian).
+Phase 0 is implemented: the mathematical core and the discovery ledger. Phase 1 (the first living world) is in progress: the organism virtual machine, genomes with mutations, the trusted evaluator, the ecosystem, the headless runner (`cmd/cal`) and the web observer are done. The concept, mathematical definitions and architecture requirements are in [HANDOFF.md](HANDOFF.md) (Ukrainian); the work plan is in [TODO.md](TODO.md) (Ukrainian).
 
 ### Requirements
 
@@ -311,11 +326,25 @@ go run ./cmd/cal -ticks 5000
 ```
 
 - `-config file.json` — configuration; the file only needs the values it changes, the rest are defaults. Unknown fields, trailing data and invalid values are rejected. `-print-config` prints the full configuration (useful as a template).
-- `-ticks N` and `-seed S` override the configuration; `-every N` prints a progress line every N ticks (0 — none); `-runs dir` sets where results go (default `runs`).
+- `-serve 127.0.0.1:port` enables the web observer (see below). `-ticks N` and `-seed S` override the configuration; `-every N` prints a progress line every N ticks (0 — none); `-runs dir` sets where results go (default `runs`).
 - Results: `runs/<seed>-<UTC time>/` (with a suffix `-2`, `-3`, … if the name exists): `config.json` (effective configuration), `ledger.jsonl` and `ledger.jsonl.head` (discovery ledger with its anchor), `events.jsonl` (event log), `summary.json` (summary: stop reason, counters, families, highest generation, niches). The `runs/` directory is not tracked by Git.
 - Stopping: all ticks done, the population died out, or Ctrl+C (after the current tick, the summary is written; a second Ctrl+C terminates at once).
 - Exit codes: 0 — done, 1 — run failed, 2 — bad flags or configuration, 130 — interrupted.
 - The configuration has the sections `ticks`, `world` (`ecosystem` parameters, including `vm`, `vm_costs`, `genome`) and `evaluator`. Besides the individual limits, the memory of a full field is bounded: `width×height×max_len ≤ 2^25`, `width×height×mem_size ≤ 2^22`, `width×height×mem_size×max_bits ≤ 2^33`.
+
+### Web observer (package `visualizer`)
+
+```bash
+go run ./cmd/cal -serve 127.0.0.1:8080 -ticks 5000
+```
+
+The page `http://127.0.0.1:8080/` shows the world while it runs; after the run it shows the final state until Ctrl+C. The pause between ticks is 100 ms by default (`-tick-delay`, e.g. `-tick-delay 0`).
+
+- Field: an outlined cell is an organism, its colour is the family (founder), its brightness the energy relative to the reproduction threshold. Click, or arrow keys and Enter, select a cell; the detail panel shows the organism and its genome code, and a dot marks its family.
+- World counters, the records table (last 100, newest first), the event feed (last 150), a "pause updates" button.
+- Light and dark themes follow the system; no external resources; supported widths from 768 px (at 375 px the records table scrolls sideways).
+- The server listens on `127.0.0.1` only, accepts only the Host `127.0.0.1:port` or `localhost:port`, and changes nothing in the world. API (GET): `/api/state`, `/api/organism/{id}`, `/api/records`, `/api/events`, `/api/stream` (SSE, at most one message per 100 ms).
+- The page does not show the organisms' VM memory: the simulation goroutine changes it.
 
 ### Layout
 
@@ -328,7 +357,8 @@ go run ./cmd/cal -ticks 5000
 | `evaluator/` | Trusted evaluator: metrics, niches, cost, rewards, tests |
 | `ecosystem/` | World: field, tick, energy, reproduction, immigrants, event log, tests |
 | `runner/` | JSON configuration and running the world with result files, tests |
-| `cmd/cal/` | Headless run command, tests |
+| `cmd/cal/` | Run command (headless or with the web observer), tests |
+| `visualizer/` | Web observer: server, API, SSE, page (`static/`), tests |
 | `docs/vm.md` | VM instructions, costs and limits |
 | `HANDOFF.md` | Concept, mathematical definitions, architecture and phase plan |
 | `TODO.md` | Work items and their history |

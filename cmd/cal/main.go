@@ -1,7 +1,12 @@
 // Command cal runs the CAL world without a user interface.
 //
 //	cal [-config file.json] [-ticks N] [-seed S] [-runs dir] [-every N]
+//	    [-serve 127.0.0.1:PORT [-tick-delay D]]
 //	cal -print-config
+//
+// With -serve the web observer shows the running world at
+// http://127.0.0.1:PORT/; after the run it keeps serving the final state
+// until Ctrl+C.
 //
 // Results go to <runs>/<seed>-<UTC time>/ (see package runner), with a
 // suffix -2, -3, ... when that directory already exists. Ctrl+C stops
@@ -26,7 +31,14 @@ import (
 	"time"
 
 	"github.com/andysu/colatz-game/runner"
+	"github.com/andysu/colatz-game/visualizer"
 )
+
+func flagSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) { set = set || f.Name == name })
+	return set
+}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -57,6 +69,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	runs := fs.String("runs", "runs", "directory for run results")
 	every := fs.Uint64("every", 100, "print progress every N ticks (0: never)")
 	printConfig := fs.Bool("print-config", false, "print the effective configuration as JSON and exit")
+	serve := fs.String("serve", "", "serve the web observer on this address (host must be 127.0.0.1), e.g. 127.0.0.1:8080")
+	tickDelay := fs.Duration("tick-delay", 0, "pause after every tick (default 100ms with -serve, otherwise 0)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -97,6 +111,32 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitOK
 	}
 
+	opt := runner.Options{Progress: stdout, Every: *every, TickDelay: *tickDelay}
+	var obs *visualizer.Server
+	var served chan error
+	stopServing := func() {}
+	if *serve != "" {
+		ln, err := visualizer.Listen(*serve)
+		if err != nil {
+			fmt.Fprintf(stderr, "cal: %v\n", err)
+			if errors.Is(err, visualizer.ErrNotLoopback) {
+				return exitUsage
+			}
+			return exitFailure
+		}
+		obs = visualizer.New()
+		opt.Observer = obs
+		if !flagSet(fs, "tick-delay") {
+			opt.TickDelay = 100 * time.Millisecond
+		}
+		sctx, cancel := context.WithCancel(context.Background())
+		served = make(chan error, 1)
+		go func() { served <- obs.Serve(sctx, ln) }()
+		stopServing = func() { cancel(); <-served }
+		defer stopServing()
+		fmt.Fprintf(stdout, "observer: http://%s/\n", ln.Addr())
+	}
+
 	if err := os.MkdirAll(*runs, 0o755); err != nil {
 		fmt.Fprintf(stderr, "cal: %v\n", err)
 		return exitFailure
@@ -104,10 +144,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// Runs started in the same second get the suffixes -2, -3, ...
 	name := runner.DirName(cfg.World.Seed, time.Now())
 	dir := filepath.Join(*runs, name)
-	sum, err := runner.Run(ctx, cfg, dir, time.Now, stdout, *every)
+	sum, err := runner.Run(ctx, cfg, dir, opt)
 	for i := 2; i <= 1000 && errors.Is(err, os.ErrExist) && sum.Stopped == ""; i++ {
 		dir = filepath.Join(*runs, fmt.Sprintf("%s-%d", name, i))
-		sum, err = runner.Run(ctx, cfg, dir, time.Now, stdout, *every)
+		sum, err = runner.Run(ctx, cfg, dir, opt)
 	}
 	if err != nil && sum.Stopped == "" {
 		if _, serr := os.Stat(dir); serr == nil && !errors.Is(err, os.ErrExist) {
@@ -125,6 +165,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "births %d, deaths %d, immigrants %d\n", s.Births, s.Deaths, s.Immigrants)
 	fmt.Fprintf(stdout, "records %d in %d niches\n", s.Records, sum.Niches)
 	fmt.Fprintf(stdout, "results: %s\n", dir)
+	if obs != nil && err == nil && sum.Stopped != runner.StopInterrupted {
+		fmt.Fprintf(stdout, "observer keeps showing the final state; Ctrl+C to exit\n")
+		select {
+		case <-ctx.Done():
+		case serr := <-served:
+			served <- serr // let stopServing return
+			if serr != nil {
+				fmt.Fprintf(stderr, "cal: observer stopped: %v\n", serr)
+				return exitFailure
+			}
+		}
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "cal: %v\n", err)
 		return exitFailure
