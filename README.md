@@ -8,7 +8,7 @@
 
 ### Стан
 
-Реалізовано фазу 0 (математичне ядро та журнал відкриттів) і фазу 1 (перший живий світ: віртуальна машина організмів, геноми з мутаціями, довірений оцінювач, екосистема, запуск без інтерфейсу `cmd/cal` і веб-спостерігач). Фаза 2 (еволюція та вимір прогресу) у роботі: готовий ряд метрик стану процесу й список кандидатів. Концепція, математичні визначення та архітектурні вимоги описані в [HANDOFF.md](HANDOFF.md), план робіт — у [TODO.md](TODO.md).
+Реалізовано фазу 0 (математичне ядро та журнал відкриттів) і фазу 1 (перший живий світ: віртуальна машина організмів, геноми з мутаціями, довірений оцінювач, екосистема, запуск без інтерфейсу `cmd/cal` і веб-спостерігач). Фаза 2 (еволюція та вимір прогресу): готовий ряд метрик стану процесу й список кандидатів; решту фази призупинено. Фаза 3 — перехід на архітектуру CAL v1: [docs/ARCH.md](docs/ARCH.md) (архітектура), [docs/TRY.md](docs/TRY.md) (початкові дослідницькі напрями й алгоритми-засновники); закони першої версії погоджуються по одному. Початкова концепція, за якою зроблено фази 0–2, — [HANDOFF.md](HANDOFF.md) (історичний документ); план робіт — [TODO.md](TODO.md).
 
 ### Вимоги
 
@@ -183,7 +183,9 @@ go run ./cmd/cal -serve 127.0.0.1:8080 -ticks 5000
 | `cmd/cal/` | Команда запуску (без інтерфейсу або з веб-спостерігачем), тести |
 | `visualizer/` | Веб-спостерігач: сервер, API, SSE, сторінка (`static/`), тести |
 | `docs/vm.md` | Інструкції, вартість і ліміти VM |
-| `HANDOFF.md` | Концепція, математичні визначення, архітектура та план фаз |
+| `HANDOFF.md` | Початкова концепція фаз 0–2 (історичний документ) |
+| `docs/ARCH.md` | Архітектура CAL v1: погоджені принципи й пропозиції |
+| `docs/TRY.md` | Початкові дослідницькі напрями, гіпотези й алгоритми-засновники |
 | `TODO.md` | Пункти роботи та їхня історія |
 | `go.mod` | Go-модуль `github.com/andysu/collatz-game` |
 
@@ -193,7 +195,7 @@ A closed digital environment in which a population of program organisms evolves 
 
 ### Status
 
-Phase 0 (mathematical core and discovery ledger) and phase 1 (first living world: organism virtual machine, genomes with mutations, trusted evaluator, ecosystem, headless runner `cmd/cal` and web observer) are done. Phase 2 (evolution and progress measurement) is in progress: the process metrics series and the candidate list are ready. The concept, mathematical definitions and architecture requirements are in [HANDOFF.md](HANDOFF.md) (Ukrainian); the work plan is in [TODO.md](TODO.md) (Ukrainian).
+Phase 0 (mathematical core and discovery ledger) and phase 1 (first living world: organism virtual machine, genomes with mutations, trusted evaluator, ecosystem, headless runner `cmd/cal` and web observer) are done. Phase 2 (evolution and progress measurement): the process metrics series and the candidate list are ready; the rest of the phase is suspended. Phase 3 moves to the CAL v1 architecture: [docs/ARCH.md](docs/ARCH.md) (architecture) and [docs/TRY.md](docs/TRY.md) (initial research directions and founder algorithms), both in Ukrainian; the laws of the first version are agreed one at a time. The original concept behind phases 0–2 is [HANDOFF.md](HANDOFF.md) (historical, Ukrainian); the work plan is [TODO.md](TODO.md) (Ukrainian).
 
 ### Requirements
 
@@ -368,6 +370,8 @@ The page `http://127.0.0.1:8080/` shows the world while it runs; after the run i
 | `cmd/cal/` | Run command (headless or with the web observer), tests |
 | `visualizer/` | Web observer: server, API, SSE, page (`static/`), tests |
 | `docs/vm.md` | VM instructions, costs and limits |
-| `HANDOFF.md` | Concept, mathematical definitions, architecture and phase plan |
+| `HANDOFF.md` | Original concept of phases 0–2 (historical) |
+| `docs/ARCH.md` | CAL v1 architecture: agreed principles and proposals |
+| `docs/TRY.md` | Initial research directions, hypotheses and founder algorithms |
 | `TODO.md` | Work items and their history |
 | `go.mod` | Go module `github.com/andysu/collatz-game` |
