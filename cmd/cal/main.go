@@ -6,6 +6,8 @@
 //	cal -branch <run dir>/snapshots/tick-T.json.gz [-config changes.json] [-reason text]
 //	    [-ticks N] [-runs dir] [-every N] [-serve ...]
 //	cal -archive-run <run dir>
+//	cal -measure <run dir>/snapshots/tick-T.json.gz [-set anchor,validation,hidden]
+//	    [-hidden-seed S] [-per-level N] [-levels N] [-vm-runs N]
 //	cal -print-config
 //
 // A run freezes by itself on the triggers of its configuration (section
@@ -15,7 +17,9 @@
 // its config.json); -branch starts a new run directory from any snapshot of a
 // run, with the parent's configuration changed by the values of -config, and
 // records the parent, the snapshot, the changes and -reason in branch.json;
-// -archive-run marks a run as finished in run.json.
+// -archive-run marks a run as finished in run.json; -measure runs the
+// genomes of a snapshot on the measurement sets of the task families,
+// isolated, and writes the report to measures/ of the run.
 //
 // With -serve the web observer shows the running world at
 // http://127.0.0.1:PORT/; after the run it keeps serving the final state
@@ -32,6 +36,8 @@ package main
 
 import (
 	"context"
+	cryptorand "crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -40,10 +46,13 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/andysu/collatz-game/runner"
+	"github.com/andysu/collatz-game/tasks"
 	"github.com/andysu/collatz-game/visualizer"
 )
 
@@ -88,6 +97,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	archive := fs.String("archive-run", "", "mark the run in this directory as archived")
 	branch := fs.String("branch", "", "start a branch from this snapshot file of a run; -config holds the changed values")
 	reason := fs.String("reason", "", "why the branch is made (with -branch)")
+	measureSnap := fs.String("measure", "", "measure the genomes of this snapshot file of a run on the measurement sets")
+	sets := fs.String("set", "anchor,validation,hidden", "measurement sets, comma-separated (with -measure)")
+	hiddenSeed := fs.Uint64("hidden-seed", 0, "seed of the hidden set (with -measure; default: random, printed)")
+	perLevel := fs.Int("per-level", 16, "instances of each family and level (with -measure)")
+	levels := fs.Int("levels", 0, "levels 1..N offered (with -measure; default: one above the highest open level)")
+	vmRuns := fs.Int("vm-runs", 64, "VM runs of every genome (with -measure)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -110,6 +125,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "archived: %s at tick %d\n", *archive, st.Tick)
 		return exitOK
+	}
+	if flagSet(fs, "measure") {
+		return runMeasure(ctx, fs, *measureSnap, *sets, *hiddenSeed, *perLevel, *levels, *vmRuns, stdout, stderr)
+	}
+	for _, name := range []string{"set", "hidden-seed", "per-level", "levels", "vm-runs"} {
+		if flagSet(fs, name) {
+			fmt.Fprintf(stderr, "cal: -%s is used only with -measure\n", name)
+			return exitUsage
+		}
 	}
 	if flagSet(fs, "reason") && !flagSet(fs, "branch") {
 		fmt.Fprintf(stderr, "cal: -reason is used only with -branch\n")
@@ -291,5 +315,63 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if sum.Stopped == runner.StopInterrupted {
 		return exitInterrupted
 	}
+	return exitOK
+}
+
+// runMeasure is cal -measure.
+func runMeasure(ctx context.Context, fs *flag.FlagSet, snapshot, sets string, hiddenSeed uint64, perLevel, levels, vmRuns int, stdout, stderr io.Writer) int {
+	allowed := map[string]bool{"measure": true, "set": true, "hidden-seed": true, "per-level": true, "levels": true, "vm-runs": true}
+	bad := ""
+	fs.Visit(func(f *flag.Flag) {
+		if !allowed[f.Name] && bad == "" {
+			bad = f.Name
+		}
+	})
+	if bad != "" || snapshot == "" || perLevel < 1 || levels < 0 || vmRuns < 1 {
+		fmt.Fprintf(stderr, "cal: -measure takes a snapshot file and only -set, -hidden-seed, -per-level (≥ 1), -levels, -vm-runs (≥ 1)\n")
+		return exitUsage
+	}
+	opt := runner.MeasureOptions{HiddenSeed: hiddenSeed, PerLevel: perLevel, Levels: levels, Runs: vmRuns}
+	for _, s := range strings.Split(sets, ",") {
+		if !slices.Contains(tasks.Sets, s) || slices.Contains(opt.Sets, s) {
+			fmt.Fprintf(stderr, "cal: -set: %q is not one of %s, or repeated\n", s, strings.Join(tasks.Sets, ", "))
+			return exitUsage
+		}
+		opt.Sets = append(opt.Sets, s)
+	}
+	if !slices.Contains(opt.Sets, tasks.SetHidden) && flagSet(fs, "hidden-seed") {
+		fmt.Fprintf(stderr, "cal: -hidden-seed is used only with the hidden set in -set\n")
+		return exitUsage
+	}
+	if slices.Contains(opt.Sets, tasks.SetHidden) && !flagSet(fs, "hidden-seed") {
+		var b [8]byte
+		if _, err := cryptorand.Read(b[:]); err != nil {
+			fmt.Fprintf(stderr, "cal: %v\n", err)
+			return exitFailure
+		}
+		opt.HiddenSeed = binary.LittleEndian.Uint64(b[:])
+	}
+	rep, path, err := runner.Measure(ctx, snapshot, opt)
+	if errors.Is(err, context.Canceled) {
+		fmt.Fprintf(stderr, "cal: measurement interrupted, no report written\n")
+		return exitInterrupted
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "cal: %v\n", err)
+		if errors.Is(err, runner.ErrSnapshot) || errors.Is(err, runner.ErrInvalidConfig) {
+			return exitUsage
+		}
+		return exitFailure
+	}
+	fmt.Fprintf(stdout, "tick %d, %d organisms\n", rep.Tick, rep.Organisms)
+	for _, r := range rep.Sets {
+		fmt.Fprintf(stdout, "set %s (seed %d): %d genomes, %d instances per family and level, %d VM runs each\n",
+			r.Set, r.Seed, r.Genomes, r.PerLevel, r.Runs)
+		for _, c := range r.Cells {
+			fmt.Fprintf(stdout, "  %s/%d: %d correct (%d repeated) of %d issued (%.1f%% of the set per genome, %.1f%% by organisms), %d solvers, best %d\n",
+				c.Family, c.Level, c.Correct, c.Known, c.Issued, c.Percent, c.PopPercent, c.Solvers, c.Best)
+		}
+	}
+	fmt.Fprintf(stdout, "report: %s\n", path)
 	return exitOK
 }

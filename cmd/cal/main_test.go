@@ -210,6 +210,38 @@ func TestBranch(t *testing.T) {
 	}
 }
 
+// -measure writes a report next to the run and prints the cells.
+func TestMeasure(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "cal.json")
+	os.WriteFile(cfgPath, []byte(`{"world": {"slots": 100, "initial_population": 30, "min_population": 10}}`), 0o644)
+	runs := filepath.Join(dir, "runs")
+	if code, _, errOut := call(t, "-config", cfgPath, "-ticks", "10", "-seed", "9", "-runs", runs, "-every", "0"); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	entries, _ := os.ReadDir(runs)
+	snap := filepath.Join(runs, entries[0].Name(), "snapshots", "tick-000000000010.json.gz")
+	code, out, errOut := call(t, "-measure", snap, "-set", "anchor,hidden", "-hidden-seed", "3", "-per-level", "2", "-vm-runs", "2")
+	if code != 0 || !strings.Contains(out, "set anchor (seed 0)") || !strings.Contains(out, "set hidden (seed 3)") ||
+		!strings.Contains(out, "  C1/1: ") || !strings.Contains(out, "report: ") {
+		t.Fatalf("exit %d:\n%s%s", code, out, errOut)
+	}
+	for name, args := range map[string][]string{
+		"other flag":     {"-measure", snap, "-ticks", "5"},
+		"empty":          {"-measure", ""},
+		"bad set":        {"-measure", snap, "-set", "active"},
+		"repeated set":   {"-measure", snap, "-set", "anchor,anchor"},
+		"seed no hidden": {"-measure", snap, "-set", "anchor", "-hidden-seed", "3"},
+		"set alone":      {"-set", "anchor", "-runs", runs},
+		"per-level":      {"-measure", snap, "-per-level", "0"},
+		"not a snapshot": {"-measure", cfgPath},
+	} {
+		if code, _, errOut := call(t, args...); code != 2 || errOut == "" {
+			t.Errorf("%s: exit %d, stderr %q", name, code, errOut)
+		}
+	}
+}
+
 // Runs started in the same second get distinct directories.
 func TestSameSecondRuns(t *testing.T) {
 	runs := t.TempDir()
