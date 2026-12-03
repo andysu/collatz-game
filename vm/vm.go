@@ -86,18 +86,18 @@ type Instr struct {
 
 // Limits bounds one run. All fields must be positive except MemSize, which may be 0.
 type Limits struct {
-	Fuel       uint64 // fuel available for one run
-	MaxSteps   uint64 // maximum executed instructions
-	MaxBits    uint   // maximum bit length of any register or memory value
-	MaxSubmits int    // maximum accepted submissions per run
-	MemSize    int    // number of persistent memory cells
+	Fuel       uint64 `json:"fuel"`        // fuel available for one run
+	MaxSteps   uint64 `json:"max_steps"`   // maximum executed instructions
+	MaxBits    uint   `json:"max_bits"`    // maximum bit length of any register or memory value
+	MaxSubmits int    `json:"max_submits"` // maximum accepted submissions per run
+	MemSize    int    `json:"mem_size"`    // number of persistent memory cells
 }
 
 // Costs is the fuel model: an instruction costs Base + PerWord * work, where
 // work is the operation's size in 64-bit words (see docs/vm.md).
 type Costs struct {
-	Base    uint64
-	PerWord uint64
+	Base    uint64 `json:"base"`
+	PerWord uint64 `json:"per_word"`
 }
 
 // DefaultLimits and DefaultCosts are the initial parameters; the ecosystem

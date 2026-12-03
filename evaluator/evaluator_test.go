@@ -35,7 +35,13 @@ func TestConfigValidate(t *testing.T) {
 	if err := DefaultConfig.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []Config{{BucketBits: 1}, {Budget: 1}} {
+	mod := func(f func(*Config)) Config { c := DefaultConfig; f(&c); return c }
+	for _, c := range []Config{{BucketBits: 1}, {Budget: 1},
+		mod(func(c *Config) { c.Budget = 1<<24 + 1 }),
+		mod(func(c *Config) { c.CostBase = 1<<20 + 1 }),
+		mod(func(c *Config) { c.CostPerWordStep = 1<<20 + 1 }),
+		mod(func(c *Config) { c.RecordReward = 1<<40 + 1 }),
+	} {
 		if _, err := New(c, nil, fixed, nil); !errors.Is(err, ErrInvalidConfig) {
 			t.Errorf("%+v: error = %v", c, err)
 		}

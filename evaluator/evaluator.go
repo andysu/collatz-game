@@ -37,8 +37,12 @@ var DefaultConfig = Config{Budget: 20_000, BucketBits: 1, CostBase: 10, CostPerW
 
 // Validate checks the configuration.
 func (c Config) Validate() error {
-	if c.Budget == 0 || c.BucketBits == 0 {
+	switch {
+	case c.Budget == 0 || c.BucketBits == 0:
 		return fmt.Errorf("%w: budget and bucket_bits must be positive", ErrInvalidConfig)
+	case c.Budget > 1<<24 || c.CostBase > 1<<20 || c.CostPerWordStep > 1<<20 || c.RecordReward > 1<<40:
+		// Keeps Cost and Reward below 2^63 for numbers of up to 2^20 bits.
+		return fmt.Errorf("%w: budget at most 2^24, cost_base and cost_per_word_step 2^20, record_reward 2^40", ErrInvalidConfig)
 	}
 	return nil
 }

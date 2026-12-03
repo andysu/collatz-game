@@ -12,3 +12,6 @@ coverage.*
 
 # Local agent settings
 .claude/settings.local.json
+
+# CAL run results
+runs/

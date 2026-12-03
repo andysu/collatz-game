@@ -90,6 +90,14 @@ const (
 	counterLimit  = 1 << 62
 )
 
+// fitsMemory bounds the memory of a full field: genomes, memory cells and the
+// bits they may hold (about 1 GiB at most).
+func (c Config) fitsMemory() bool {
+	cells := uint64(c.Width) * uint64(c.Height)
+	mem := cells * uint64(max(c.VM.MemSize, 0))
+	return cells*uint64(max(c.Genome.MaxLen, 0)) <= 1<<25 && mem <= 1<<22 && mem*uint64(c.VM.MaxBits) <= 1<<33
+}
+
 // Validate checks the configuration.
 func (c Config) Validate() error {
 	bad := func(msg string) error { return fmt.Errorf("%w: %s", ErrInvalidConfig, msg) }
@@ -110,6 +118,12 @@ func (c Config) Validate() error {
 		return bad("max_age must be positive")
 	case c.VM.Fuel < 1 || c.VM.MaxSteps < 1 || c.VM.MaxBits < 1 || c.VM.MaxSubmits < 0 || c.VM.MemSize < 0:
 		return bad("vm limits must be positive")
+	case c.VM.Fuel > 1<<32 || c.VM.MaxSteps > 1<<32 || c.VM.MaxBits > 1<<20 || c.VM.MaxSubmits > 64 || c.VM.MemSize > 1024:
+		return bad("vm limits: fuel and max_steps at most 2^32, max_bits 2^20, max_submits 64, mem_size 1024")
+	case c.Costs.Base > 1<<20 || c.Costs.PerWord > 1<<20:
+		return bad("vm_costs must be at most 2^20")
+	case !c.fitsMemory():
+		return bad("field too large for the genome and memory limits: width*height*max_len <= 2^25, width*height*mem_size <= 2^22, width*height*mem_size*max_bits <= 2^33")
 	}
 	return c.Genome.Validate()
 }

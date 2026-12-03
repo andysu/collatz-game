@@ -105,6 +105,16 @@ func TestConfigValidate(t *testing.T) {
 		"negative min":     mod(func(c *Config) { c.MinPopulation = -1 }),
 		"min over initial": mod(func(c *Config) { c.MinPopulation = c.InitialPopulation + 1 }),
 		"threshold big":    mod(func(c *Config) { c.ReproduceThreshold = 1<<40 + 1 }),
+		"vm max bits":      mod(func(c *Config) { c.VM.MaxBits = 1<<20 + 1 }),
+		"vm mem size":      mod(func(c *Config) { c.VM.MemSize = 1025 }),
+		"vm submits":       mod(func(c *Config) { c.VM.MaxSubmits = 65 }),
+		"vm fuel":          mod(func(c *Config) { c.VM.Fuel = 1<<32 + 1 }),
+		"field memory": mod(func(c *Config) {
+			c.Width, c.Height, c.InitialPopulation, c.MinPopulation, c.VM.MemSize = 4096, 4096, 100, 0, 1024
+		}),
+		"genome memory": mod(func(c *Config) { c.Width, c.Height, c.Genome.MaxLen = 4096, 4096, 256 }),
+		"bits memory":   mod(func(c *Config) { c.VM.MaxBits, c.VM.MemSize = 1<<20, 1024 }),
+		"vm costs":      mod(func(c *Config) { c.Costs.PerWord = 1<<20 + 1 }),
 	} {
 		if err := c.Validate(); !errors.Is(err, ErrInvalidConfig) && !errors.Is(err, genome.ErrInvalidConfig) {
 			t.Errorf("%s: error = %v", name, err)

@@ -8,7 +8,7 @@
 
 ### Стан
 
-Реалізовано фазу 0: математичне ядро та журнал відкриттів. Фаза 1 (перший живий світ) у роботі: готові віртуальна машина організмів, геноми з мутаціями, довірений оцінювач та екосистема; запуск із конфігурацією та веб-спостерігач ще не реалізовані. Концепція, математичні визначення та архітектурні вимоги описані в [HANDOFF.md](HANDOFF.md), план робіт — у [TODO.md](TODO.md).
+Реалізовано фазу 0: математичне ядро та журнал відкриттів. Фаза 1 (перший живий світ) у роботі: готові віртуальна машина організмів, геноми з мутаціями, довірений оцінювач, екосистема та запуск без інтерфейсу (`cmd/cal`); веб-спостерігач ще не реалізований. Концепція, математичні визначення та архітектурні вимоги описані в [HANDOFF.md](HANDOFF.md), план робіт — у [TODO.md](TODO.md).
 
 ### Вимоги
 
@@ -136,7 +136,20 @@ go test ./...
 | `max_age` | 1 000 тіків |
 | `vm` | паливо 10 000, кроки 10 000, 4 096 біт, 4 подання, 8 комірок пам'яті |
 
-Пробний запуск на 5000 тіків зі значеннями за замовчуванням: популяція тримається на 64 переважно завдяки іммігрантам; нові рекорди припиняються приблизно до 1000-го тіку. Налаштування нагород і порогів — у пункті 5.5.
+Запуски на 5000 тіків (значення за замовчуванням і ще 9 наборів нагород, порогів, утримання, віку й ширини ніш): популяція тримається на 64 переважно завдяки іммігрантам, нащадки є лише на початку (до кінця запуску живих нащадків не лишається), нові рекорди припиняються приблизно до 1000-го тіку. Зміна чисел цього не виправляє — потрібна інша модель нагород.
+
+### Запуск (`cmd/cal`, пакет `runner`)
+
+```bash
+go run ./cmd/cal -ticks 5000
+```
+
+- `-config файл.json` — конфігурація; у файлі досить указати лише змінені значення, решта береться за замовчуванням. Невідомі поля, зайві дані й некоректні значення відхиляються. `-print-config` виводить повну конфігурацію (зручно як шаблон).
+- `-ticks N`, `-seed S` перекривають значення з конфігурації; `-every N` — рядок прогресу кожні N тіків (0 — без прогресу); `-runs тека` — куди писати результати (за замовчуванням `runs`).
+- Результати: `runs/<seed>-<UTC-час>/` (при збігу назви — суфікс `-2`, `-3`, …): `config.json` (фактична конфігурація), `ledger.jsonl` і `ledger.jsonl.head` (журнал відкриттів з якорем), `events.jsonl` (журнал подій), `summary.json` (підсумок: причина зупинки, лічильники, родини, найбільше покоління, ніші). Тека `runs/` не потрапляє в Git.
+- Зупинка: усі тіки, вимирання популяції або Ctrl+C (після поточного тіку, підсумок записується; другий Ctrl+C завершує процес одразу).
+- Коди виходу: 0 — виконано, 1 — помилка запуску, 2 — некоректні прапорці чи конфігурація, 130 — перервано.
+- Конфігурація має розділи `ticks`, `world` (параметри `ecosystem`, зокрема `vm`, `vm_costs`, `genome`) і `evaluator`. Окрім окремих меж, обмежено пам'ять повного поля: `width×height×max_len ≤ 2^25`, `width×height×mem_size ≤ 2^22`, `width×height×mem_size×max_bits ≤ 2^33`.
 
 ### Структура
 
@@ -148,6 +161,8 @@ go test ./...
 | `genome/` | Геноми: генерація, мутації, hash, серіалізація, тести |
 | `evaluator/` | Довірений оцінювач: метрики, ніші, вартість, нагороди, тести |
 | `ecosystem/` | Світ: поле, тік, енергія, розмноження, іммігранти, журнал подій, тести |
+| `runner/` | Конфігурація JSON і запуск світу з записом результатів, тести |
+| `cmd/cal/` | Команда запуску без інтерфейсу, тести |
 | `docs/vm.md` | Інструкції, вартість і ліміти VM |
 | `HANDOFF.md` | Концепція, математичні визначення, архітектура та план фаз |
 | `TODO.md` | Пункти роботи та їхня історія |
@@ -159,7 +174,7 @@ A closed digital environment in which a population of program organisms evolves 
 
 ### Status
 
-Phase 0 is implemented: the mathematical core and the discovery ledger. Phase 1 (the first living world) is in progress: the organism virtual machine, genomes with mutations, the trusted evaluator and the ecosystem are done; the configured runner and the web observer are not implemented yet. The concept, mathematical definitions and architecture requirements are in [HANDOFF.md](HANDOFF.md) (Ukrainian); the work plan is in [TODO.md](TODO.md) (Ukrainian).
+Phase 0 is implemented: the mathematical core and the discovery ledger. Phase 1 (the first living world) is in progress: the organism virtual machine, genomes with mutations, the trusted evaluator, the ecosystem and the headless runner (`cmd/cal`) are done; the web observer is not implemented yet. The concept, mathematical definitions and architecture requirements are in [HANDOFF.md](HANDOFF.md) (Ukrainian); the work plan is in [TODO.md](TODO.md) (Ukrainian).
 
 ### Requirements
 
@@ -287,7 +302,20 @@ The CAL world (HANDOFF.md, sections 4, 5, 7): a toroidal field where every cell 
 | `max_age` | 1,000 ticks |
 | `vm` | fuel 10,000, steps 10,000, 4,096 bits, 4 submissions, 8 memory cells |
 
-A trial run of 5000 ticks with the defaults: the population stays at 64, mostly through immigrants; new records stop by about tick 1000. Tuning of rewards and thresholds is part of item 5.5.
+Runs of 5000 ticks (the defaults and 9 more sets of rewards, thresholds, upkeep, age and niche width): the population stays at 64, mostly through immigrants, descendants appear only early on (none are alive at the end), and new records stop by about tick 1000. Changing the numbers does not fix this; a different reward model is needed.
+
+### Running (`cmd/cal`, package `runner`)
+
+```bash
+go run ./cmd/cal -ticks 5000
+```
+
+- `-config file.json` — configuration; the file only needs the values it changes, the rest are defaults. Unknown fields, trailing data and invalid values are rejected. `-print-config` prints the full configuration (useful as a template).
+- `-ticks N` and `-seed S` override the configuration; `-every N` prints a progress line every N ticks (0 — none); `-runs dir` sets where results go (default `runs`).
+- Results: `runs/<seed>-<UTC time>/` (with a suffix `-2`, `-3`, … if the name exists): `config.json` (effective configuration), `ledger.jsonl` and `ledger.jsonl.head` (discovery ledger with its anchor), `events.jsonl` (event log), `summary.json` (summary: stop reason, counters, families, highest generation, niches). The `runs/` directory is not tracked by Git.
+- Stopping: all ticks done, the population died out, or Ctrl+C (after the current tick, the summary is written; a second Ctrl+C terminates at once).
+- Exit codes: 0 — done, 1 — run failed, 2 — bad flags or configuration, 130 — interrupted.
+- The configuration has the sections `ticks`, `world` (`ecosystem` parameters, including `vm`, `vm_costs`, `genome`) and `evaluator`. Besides the individual limits, the memory of a full field is bounded: `width×height×max_len ≤ 2^25`, `width×height×mem_size ≤ 2^22`, `width×height×mem_size×max_bits ≤ 2^33`.
 
 ### Layout
 
@@ -299,6 +327,8 @@ A trial run of 5000 ticks with the defaults: the population stays at 64, mostly 
 | `genome/` | Genomes: generation, mutation, hash, serialization, tests |
 | `evaluator/` | Trusted evaluator: metrics, niches, cost, rewards, tests |
 | `ecosystem/` | World: field, tick, energy, reproduction, immigrants, event log, tests |
+| `runner/` | JSON configuration and running the world with result files, tests |
+| `cmd/cal/` | Headless run command, tests |
 | `docs/vm.md` | VM instructions, costs and limits |
 | `HANDOFF.md` | Concept, mathematical definitions, architecture and phase plan |
 | `TODO.md` | Work items and their history |
