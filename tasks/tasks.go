@@ -23,7 +23,7 @@ import (
 // ID is the numeric family identifier passed to TASK.
 type ID int
 
-// Family IDs. P1 is reserved for item 8.9.3.
+// Family IDs.
 const (
 	C1     ID = 1 // σ(n) for odd n
 	C5     ID = 2 // block parameters (a, q, w)
@@ -62,6 +62,20 @@ type Family struct {
 	AnswerLen int
 	generate  func(bits int, rng *rand.Rand) (params [2]*big.Int, want []*big.Int)
 	check     func(inst Instance, ans []*big.Int) bool // nil: the answer must equal want
+	// Discovery families are paid a fixed sum once per discovery, outside
+	// the task pool (ARCH 14.5, item 3); the others share the pool.
+	Discovery bool
+	novelty   func(inst Instance, ans []*big.Int) []*big.Int // nil: the instance parameters
+}
+
+// NoveltyValues returns the values that identify a correct answer for the
+// rule "earns once" (ARCH 14.4, 22.7 item 8): the instance parameters, or
+// for P1 the certified class (c, j).
+func (f Family) NoveltyValues(inst Instance, ans []*big.Int) []*big.Int {
+	if f.novelty != nil {
+		return f.novelty(inst, ans)
+	}
+	return inst.Params[:]
 }
 
 // Generate draws an instance of level l (bits = BitsPerLevel·l).
@@ -94,6 +108,8 @@ var registry = map[ID]Family{
 	C5: {ID: C5, Name: "C5", Version: 1, AnswerLen: 3, generate: genC5},
 	S2: {ID: S2, Name: "S2", Version: 1, AnswerLen: 2, generate: genS2},
 	R2: {ID: R2, Name: "R2", Version: 1, AnswerLen: 1, generate: genR2, check: checkR2},
+	P1: {ID: P1, Name: "P1", Version: 1, AnswerLen: 5, generate: genP1, check: checkP1, Discovery: true,
+		novelty: func(_ Instance, ans []*big.Int) []*big.Int { return []*big.Int{ans[0], ans[2]} }},
 }
 
 // Lookup returns the family with the given ID.
@@ -285,4 +301,72 @@ func checkR2(inst Instance, ans []*big.Int) bool {
 	}
 	_, below := Sigma(n, uint64(tau-1))
 	return !below
+}
+
+// MaxDirectChecks bounds the numbers below the threshold that a P1
+// certificate makes the checker test directly.
+const MaxDirectChecks = 1 << 12
+
+// genP1: the parameter is the largest depth j = bits the certificate may have.
+func genP1(bits int, _ *rand.Rand) ([2]*big.Int, []*big.Int) {
+	return [2]*big.Int{big.NewInt(int64(bits)), nil}, nil
+}
+
+// checkP1 verifies a descent certificate (c, m, j, v, N) of the class c mod
+// 2^m (TRY.md, section 4): every n ≡ c mod 2^m with n > 1 has a first descent.
+// Only the canonical form is accepted, so that each class earns once and no
+// class is a subclass of another certified one:
+//   - m = j ≤ the instance's largest depth, 0 ≤ c < 2^j;
+//   - v is the parity vector of c for j Terras steps, with o one bits;
+//   - j is the first step with 3^o < 2^j (no shorter prefix descends);
+//   - N = ⌊b/(2^j − 3^o)⌋ + 1, the smallest N with N·(2^j − 3^o) > b, where
+//     T^j(n) = (3^o·n + b)/2^j on the class, so every n ≥ N of the class
+//     satisfies T^j(n) < n; a larger N would only add direct checks;
+//   - every n of the class with 1 < n < N descends, checked directly (at most
+//     MaxDirectChecks numbers).
+//
+// Certificates of first descent cannot cover all odd numbers (TRY.md,
+// section 4, lemma); the share of certified classes by depth measures progress.
+func checkP1(inst Instance, ans []*big.Int) bool {
+	c, m, jv, v, n0 := ans[0], ans[1], ans[2], ans[3], ans[4]
+	if c == nil || m == nil || jv == nil || v == nil || n0 == nil || !jv.IsInt64() || m.Cmp(jv) != 0 {
+		return false
+	}
+	j := jv.Int64()
+	if j < 1 || j > inst.Params[0].Int64() || c.Sign() < 0 || int64(c.BitLen()) > j || v.Cmp(ParityVector(c, int(j))) != 0 {
+		return false
+	}
+	pow3 := big.NewInt(1) // 3^(ones among the first i+1 steps)
+	for i := 0; i < int(j); i++ {
+		if v.Bit(i) == 1 {
+			pow3.Mul(pow3, big.NewInt(3))
+		}
+		descends := pow3.BitLen() <= i+1 // 3^o < 2^(i+1)
+		if descends != (i+1 == int(j)) {
+			return false // a shorter prefix descends, or the full vector does not
+		}
+	}
+	_, b := Affine(c, int(j))
+	gap := new(big.Int).Lsh(big.NewInt(1), uint(j))
+	gap.Sub(gap, pow3)
+	minN := new(big.Int).Quo(b, gap)
+	if n0.Cmp(minN.Add(minN, big.NewInt(1))) != 0 {
+		return false
+	}
+	mod := new(big.Int).Lsh(big.NewInt(1), uint(j))
+	if n0.Cmp(c) > 0 {
+		count := new(big.Int).Sub(n0, c)
+		count.Add(count, new(big.Int).Sub(mod, big.NewInt(1))).Rsh(count, uint(j))
+		if count.Cmp(big.NewInt(MaxDirectChecks)) > 0 {
+			return false
+		}
+	}
+	for n := new(big.Int).Set(c); n.Cmp(n0) < 0; n.Add(n, mod) {
+		if n.Cmp(big.NewInt(1)) > 0 {
+			if _, ok := Sigma(n, SigmaBudget); !ok {
+				return false
+			}
+		}
+	}
+	return true
 }

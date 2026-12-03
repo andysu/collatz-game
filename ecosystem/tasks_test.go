@@ -89,6 +89,7 @@ func TestPoolShares(t *testing.T) {
 func TestTaskPrices(t *testing.T) {
 	cfg := smallConfig()
 	cfg.Upkeep, cfg.GenomeUpkeep = 0, 0
+	cfg.Tasks.Weights.P1 = 0
 	w, _, _ := emptyWorld(t, cfg)
 	o := place(w, s3Solver, 50_000, 0)
 	// P1 is disabled: one refused request.
@@ -218,18 +219,18 @@ func TestLevels(t *testing.T) {
 func TestTaskConfigValidate(t *testing.T) {
 	mod := func(f func(*Config)) Config { c := DefaultConfig; f(&c); return c }
 	for name, c := range map[string]Config{
-		"unimplemented family": mod(func(c *Config) { c.Tasks.Weights.P1 = 1 }),
-		"negative weight":      mod(func(c *Config) { c.Tasks.Weights.C1 = -1 }),
-		"pool":                 mod(func(c *Config) { c.Tasks.Pool = -1 }),
-		"request price":        mod(func(c *Config) { c.Tasks.RequestPrice = 1<<20 + 1 }),
-		"reward cap":           mod(func(c *Config) { c.Tasks.RewardCap = -1 }),
-		"max tasks":            mod(func(c *Config) { c.Tasks.MaxTasks = 65 }),
-		"max level 0":          mod(func(c *Config) { c.Tasks.MaxLevel = 0 }),
-		"max level bits":       mod(func(c *Config) { c.Tasks.MaxLevel = int(c.VM.MaxBits) / 8 }),
-		"window":               mod(func(c *Config) { c.Tasks.LevelWindow = 0 }),
-		"percent":              mod(func(c *Config) { c.Tasks.LevelUpPercent = 100 }),
-		"answered capacity":    mod(func(c *Config) { c.Tasks.AnsweredCapacity = 0 }),
-		"attempts":             mod(func(c *Config) { c.Tasks.LevelMinAttempts = 0 }),
+		"certificate reward": mod(func(c *Config) { c.Tasks.CertReward = -1 }),
+		"negative weight":    mod(func(c *Config) { c.Tasks.Weights.C1 = -1 }),
+		"pool":               mod(func(c *Config) { c.Tasks.Pool = -1 }),
+		"request price":      mod(func(c *Config) { c.Tasks.RequestPrice = 1<<20 + 1 }),
+		"reward cap":         mod(func(c *Config) { c.Tasks.RewardCap = -1 }),
+		"max tasks":          mod(func(c *Config) { c.Tasks.MaxTasks = 65 }),
+		"max level 0":        mod(func(c *Config) { c.Tasks.MaxLevel = 0 }),
+		"max level bits":     mod(func(c *Config) { c.Tasks.MaxLevel = int(c.VM.MaxBits) / 8 }),
+		"window":             mod(func(c *Config) { c.Tasks.LevelWindow = 0 }),
+		"percent":            mod(func(c *Config) { c.Tasks.LevelUpPercent = 100 }),
+		"answered capacity":  mod(func(c *Config) { c.Tasks.AnsweredCapacity = 0 }),
+		"attempts":           mod(func(c *Config) { c.Tasks.LevelMinAttempts = 0 }),
 	} {
 		if err := c.Validate(); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -297,7 +298,7 @@ func TestSameInstanceSmallerID(t *testing.T) {
 	a := place(w, c1Solver, 50_000, 3)
 	b := place(w, c1Solver, 50_000, 7)
 	inst := tasks.Instance{Family: tasks.C1, Level: 1, Params: [2]*big.Int{big.NewInt(27)}}
-	s := success{inst: inst, key: keyOf(inst), answer: []*big.Int{big.NewInt(96)}}
+	s := success{inst: inst, key: keyOf(inst, nil), answer: []*big.Int{big.NewInt(96)}}
 	envs := []*taskEnv{{w: w, o: a, successes: []success{s}}, {w: w, o: b, successes: []success{s}}}
 	if err := w.payPool(envs); err != nil {
 		t.Fatal(err)
@@ -392,5 +393,41 @@ func TestC5ThroughEnv(t *testing.T) {
 	}
 	if code := e.Answer([]*big.Int{big.NewInt(int64(blk.A)), big.NewInt(int64(blk.Q)), blk.W}); code != vm.AnswerReward {
 		t.Fatalf("code %d", code)
+	}
+}
+
+// p1Prover submits the certificate of the class 1 mod 4: T^2(n) = (3n+1)/4,
+// vector 01, threshold 2.
+var p1Prover = []vm.Instr{
+	{Op: vm.SET, A: 1, Imm: int64(tasks.P1)}, {Op: vm.SET, A: 2, Imm: 1},
+	{Op: vm.TASK, A: 4, B: 1, C: 2},
+	{Op: vm.SET, A: 8, Imm: 1}, {Op: vm.SET, A: 9, Imm: 2}, {Op: vm.SET, A: 10, Imm: 2},
+	{Op: vm.SET, A: 11, Imm: 1}, {Op: vm.SET, A: 12, Imm: 2},
+	{Op: vm.ANSWER, A: 8}, {Op: vm.HALT},
+}
+
+// A P1 certificate earns certificate_reward once, outside the pool and as a
+// discovery reward: the smaller ID in the tick, nobody afterwards.
+func TestCertificateReward(t *testing.T) {
+	cfg := smallConfig()
+	w, sink, _ := emptyWorld(t, cfg)
+	a := place(w, p1Prover, 50_000, 3)
+	b := place(w, p1Prover, 50_000, 7)
+	for i := 0; i < 2; i++ {
+		if err := w.Step(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := w.Stats()
+	p := s.Tasks.P1
+	n, sum := countKind(sink.events, EventReward)
+	if a.Earned != cfg.Tasks.CertReward || b.Earned != 0 || p.Correct != 4 || p.Known != 3 || p.Rewarded != 1 ||
+		p.Paid != cfg.Tasks.CertReward || s.PoolPaid != 0 || s.Rewards != cfg.Tasks.CertReward || n != 1 || sum != cfg.Tasks.CertReward ||
+		len(w.certified.keys) != 1 {
+		t.Fatalf("earned %d %d, %+v, pool %d, rewards %d, %d events", a.Earned, b.Earned, p, s.PoolPaid, s.Rewards, n)
+	}
+	checkInvariants(t, w)
+	if DefaultTasks.Weights.poolSum() != 6 {
+		t.Fatalf("the P1 weight must not dilute the pool: ΣW = %d", DefaultTasks.Weights.poolSum())
 	}
 }

@@ -42,7 +42,7 @@ type Window struct {
 	NewNumbers  uint64 `json:"new_numbers"`
 	Candidates  uint64 `json:"candidates"`
 	Records     uint64 `json:"records"`
-	Rewards     int64  `json:"rewards"`   // evaluator rewards (records)
+	Rewards     int64  `json:"rewards"`   // discovery rewards: records and P1 certificates
 	PoolPaid    int64  `json:"pool_paid"` // task pool shares
 	Costs       int64  `json:"costs"`
 	Immigration int64  `json:"immigration"` // energy given to immigrants

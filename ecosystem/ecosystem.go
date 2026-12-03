@@ -200,7 +200,7 @@ type Stats struct {
 	Immigrants    uint64 `json:"immigrants"`
 	InitialEnergy int64  `json:"initial_energy"` // energy given to the initial founders
 	Immigration   int64  `json:"immigration"`    // energy given to immigrants
-	Rewards       int64  `json:"rewards"`        // evaluator rewards (records)
+	Rewards       int64  `json:"rewards"`        // discovery rewards: records and P1 certificates
 	PoolPaid      int64  `json:"pool_paid"`      // task pool shares paid
 	Costs         int64  `json:"costs"`          // sum of the six cost components below
 	Dissipated    int64  `json:"dissipated"`     // energy held by organisms when they died
@@ -240,8 +240,10 @@ type World struct {
 	stats  Stats
 	seen   *seenSet
 	levels [tasks.NumIDs]levelState
-	// answered holds the most recent paid task instances.
-	answered answeredSet
+	// answered holds the most recent paid task instances; certified the
+	// archive of P1 classes.
+	answered  answeredSet
+	certified certifiedSet
 
 	permuteRuns *rand.Rand // tests only: run the execution phase in a random order
 }
@@ -667,10 +669,11 @@ func (w *World) StateHash() string {
 		int64(s.MaxSubmitBits), int64(s.LastRecordTick), int64(w.seen.digest), int64(len(w.seen.ring)), int64(w.seen.next),
 		s.Overflow, s.ComputeCosts, s.UpkeepCosts, s.MemoryCosts, s.VerifyCosts, s.ReproductionCosts,
 		int64(s.FailedBirths), int64(s.AgeDeaths), int64(len(w.free)), s.PoolPaid, s.RequestCosts,
-		int64(len(w.answered.ring)), int64(w.answered.next)} {
+		int64(len(w.answered.ring)), int64(w.answered.next), int64(len(w.certified.keys))} {
 		put(uint64(v))
 	}
 	h.Write(w.answered.digest[:])
+	h.Write(w.certified.digest[:])
 	for id := tasks.ID(1); id < tasks.NumIDs; id++ {
 		f, l := s.Tasks.Of(id), w.levels[id]
 		for _, v := range []uint64{uint64(f.Level), f.Requests, f.Issued, f.Correct, f.Wrong, f.Known, f.Rewarded, uint64(f.Paid),

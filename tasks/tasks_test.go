@@ -82,7 +82,7 @@ func TestFamilies(t *testing.T) {
 			}
 		}
 	}
-	for _, id := range []ID{0, P1, NumIDs} {
+	for _, id := range []ID{0, NumIDs} {
 		if _, err := Lookup(id); !errors.Is(err, ErrUnknownFamily) || Implemented(id) {
 			t.Errorf("%d: %v", id, err)
 		}
@@ -220,5 +220,111 @@ func TestR2(t *testing.T) {
 	inst := f.Generate(8, Stream(1, R2, 8, 5, 9, 0))
 	if inst.Params[0].BitLen() != 64 || inst.Params[0].Uint64()&(1<<32-1) != 0 {
 		t.Fatalf("base %x", inst.Params[0])
+	}
+}
+
+// canonicalP1 returns the canonical certificate of the class c mod 2^j with
+// the smallest threshold, or nil if j is not the first descent step of c.
+func canonicalP1(c *big.Int, j int) []*big.Int {
+	v := ParityVector(c, j)
+	pow3 := big.NewInt(1)
+	for i := 0; i < j; i++ {
+		if v.Bit(i) == 1 {
+			pow3.Mul(pow3, big.NewInt(3))
+		}
+		if (pow3.BitLen() <= i+1) != (i+1 == j) {
+			return nil
+		}
+	}
+	_, b := Affine(c, j)
+	gap := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), uint(j)), pow3)
+	n0 := new(big.Int).Quo(b, gap)
+	n0.Add(n0, big.NewInt(1))
+	return []*big.Int{new(big.Int).Set(c), big.NewInt(int64(j)), big.NewInt(int64(j)), v, n0}
+}
+
+// Canonical certificates exist exactly for the classes whose first descent
+// step is j: 1, 1, 0, 1, 2, 0, 3, 7, 0, 12, 0, 30 classes for j = 1..12, and
+// those up to j = 8 leave 19 of the 128 odd classes mod 2^8 (14.8 %, TRY.md
+// section 4) uncovered.
+func TestP1Canonical(t *testing.T) {
+	f, _ := Lookup(P1)
+	if !f.Discovery || f.AnswerLen != 5 {
+		t.Fatalf("%+v", f)
+	}
+	inst := f.Generate(2, nil) // depth up to 16
+	want := []int{1, 1, 0, 1, 2, 0, 3, 7, 0, 12, 0, 30}
+	covered := 0
+	for j := 1; j <= 12; j++ {
+		count := 0
+		for c := int64(0); c < 1<<j; c++ {
+			cert := canonicalP1(big.NewInt(c), j)
+			if cert == nil {
+				continue
+			}
+			count++
+			if j <= 8 {
+				covered += 1 << (8 - j)
+			}
+			if !f.Check(inst, cert) {
+				t.Fatalf("c = %d, j = %d: canonical certificate rejected", c, j)
+			}
+			if k := f.NoveltyValues(inst, cert); k[0].Int64() != c || k[1].Int64() != int64(j) {
+				t.Fatalf("novelty %v", k)
+			}
+		}
+		if count != want[j-1] {
+			t.Fatalf("j = %d: %d classes, want %d", j, count, want[j-1])
+		}
+	}
+	if 256-covered != 19 {
+		t.Fatalf("uncovered classes mod 2^8: %d", 256-covered)
+	}
+}
+
+// Non-canonical or false certificates are rejected.
+func TestP1Rejects(t *testing.T) {
+	f, _ := Lookup(P1)
+	inst := f.Generate(1, nil)            // depth up to 8
+	good := canonicalP1(big.NewInt(3), 4) // 3 -> 5 -> 8 -> 4 -> 2: o = 2, 9 < 16
+	if good == nil || !f.Check(inst, good) {
+		t.Fatal("certificate of 3 mod 16 rejected")
+	}
+	mod := func(i int, v *big.Int) []*big.Int {
+		a := append([]*big.Int(nil), good...)
+		a[i] = v
+		return a
+	}
+	n := func(x int64) *big.Int { return big.NewInt(x) }
+	var deep []*big.Int // a canonical certificate of depth 10 > 8
+	for c := int64(1); deep == nil; c += 2 {
+		deep = canonicalP1(n(c), 10)
+	}
+	for name, ans := range map[string][]*big.Int{
+		"m differs from j":  mod(1, n(5)),
+		"wrong vector":      mod(3, n(0b0111)),
+		"threshold too low": mod(4, new(big.Int).Sub(good[4], n(1))),
+		"zero threshold":    mod(4, n(0)),
+		"c above 2^j":       mod(0, n(19)),
+		"negative c":        mod(0, n(-13)),
+		"nil value":         mod(2, nil),
+		"huge threshold":    mod(4, new(big.Int).Lsh(n(1), 40)),
+		// 1 mod 4 descends at j = 2, so 1 mod 8 is not canonical.
+		"not first descent": {n(1), n(3), n(3), ParityVector(n(1), 3), n(2)},
+		// -1 mod 2^8 climbs for all 8 steps: no descent.
+		"no descent":        {n(255), n(8), n(8), ParityVector(n(255), 8), n(1 << 20)},
+		"deeper than level": deep,
+	} {
+		if ans == nil {
+			t.Fatalf("%s: no answer", name)
+		}
+		if f.Check(inst, ans) {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Only the smallest threshold is canonical: a larger one would only make
+	// the checker test more numbers directly.
+	if f.Check(inst, mod(4, new(big.Int).Add(good[4], n(16*100)))) {
+		t.Fatal("larger threshold accepted")
 	}
 }

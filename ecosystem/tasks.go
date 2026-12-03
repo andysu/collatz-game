@@ -22,6 +22,7 @@ type TasksConfig struct {
 	LevelMinAttempts uint64    `json:"level_min_attempts"` // answers at the highest open level needed for a decision
 	LevelUpPercent   uint64    `json:"level_up_percent"`   // success share (in %) at the highest open level to exceed to open the next
 	AnsweredCapacity int       `json:"answered_capacity"`  // paid instances remembered to tell new ones; the oldest are forgotten first
+	CertReward       int64     `json:"certificate_reward"` // fixed discovery reward of a new P1 certificate, outside the pool
 }
 
 // PerFamily holds one value per family: the pool shares W_f or the
@@ -57,19 +58,28 @@ func (w PerFamily) Of(id tasks.ID) int64 {
 	return 0
 }
 
-func (w PerFamily) sum() int64 {
+// poolSum is ΣW over the families paid from the pool; a discovery family's
+// weight only enables it.
+func (w PerFamily) poolSum() int64 {
 	s := int64(0)
 	for id := tasks.ID(1); id < tasks.NumIDs; id++ {
-		s += w.Of(id)
+		if !isDiscovery(id) {
+			s += w.Of(id)
+		}
 	}
 	return s
+}
+
+func isDiscovery(id tasks.ID) bool {
+	f, err := tasks.Lookup(id)
+	return err == nil && f.Discovery
 }
 
 // DefaultTasks is the initial task economy: the implemented families with
 // equal shares.
 var DefaultTasks = TasksConfig{
 	Pool:             50_000,
-	Weights:          PerFamily{C1: 1, C5: 1, S1: 1, S2: 1, S3: 1, R2: 1},
+	Weights:          PerFamily{C1: 1, C5: 1, S1: 1, S2: 1, S3: 1, R2: 1, P1: 1},
 	RequestPrice:     20,
 	VerifyPrice:      PerFamily{C1: 5, C5: 5, S1: 5, S2: 5, S3: 5, R2: 5, P1: 5},
 	RewardCap:        5_000,
@@ -79,6 +89,7 @@ var DefaultTasks = TasksConfig{
 	LevelMinAttempts: 50,
 	LevelUpPercent:   50,
 	AnsweredCapacity: 1 << 20,
+	CertReward:       5_000,
 }
 
 func (c TasksConfig) validate(maxBits uint) error {
@@ -110,6 +121,8 @@ func (c TasksConfig) validate(maxBits uint) error {
 		return bad("level_window in [1, 2^40], level_min_attempts >= 1")
 	case c.LevelUpPercent > 99:
 		return bad("level_up_percent must be in [0, 99]: the share must exceed it")
+	case c.CertReward < 0 || c.CertReward > 1<<30:
+		return bad("certificate_reward must be in [0, 2^30]")
 	case c.AnsweredCapacity < 1 || c.AnsweredCapacity > 1<<22:
 		return bad("answered_capacity must be in [1, 2^22]")
 	}
@@ -124,8 +137,8 @@ type FamilyStats struct {
 	Correct  uint64 `json:"correct"`
 	Wrong    uint64 `json:"wrong"`
 	Known    uint64 `json:"known"`    // correct answers to instances paid before (ARCH 14.4); not paid
-	Rewarded uint64 `json:"rewarded"` // new correct answers that received a positive pool share
-	Paid     int64  `json:"paid"`     // pool energy paid
+	Rewarded uint64 `json:"rewarded"` // new correct answers paid: a positive pool share, or certificate_reward for P1
+	Paid     int64  `json:"paid"`     // energy paid: pool shares, or certificate rewards for P1
 }
 
 // TaskStats are the family counters.
@@ -186,19 +199,20 @@ type success struct {
 	known  bool // set in the commit phase when a smaller ID answered the same instance in this tick
 }
 
-// instanceKey identifies a task instance: family and parameters. An
-// instance earns once in a run (ARCH 14.4, 22.7 item 8): for computing
-// families the correct answer is a function of the instance; an R2 instance
-// earns once whichever of its solutions is given.
+// instanceKey identifies what a correct answer earns for (ARCH 14.4, 22.7
+// item 8): the instance (family and parameters) — for computing families the
+// correct answer is a function of it, and an R2 instance earns once whichever
+// solution is given — or for P1 the certified class.
 type instanceKey [16]byte
 
-func keyOf(inst tasks.Instance) instanceKey {
+func keyOf(inst tasks.Instance, ans []*big.Int) instanceKey {
+	f, _ := tasks.Lookup(inst.Family)
 	h := sha256.New()
 	h.Write([]byte{byte(inst.Family)})
-	for _, p := range inst.Params {
+	for _, p := range f.NoveltyValues(inst, ans) {
 		var b []byte
 		if p != nil {
-			b = p.Bytes() // parameters are non-negative
+			b = p.Bytes() // parameters and correct answers are non-negative
 		}
 		h.Write([]byte{byte(len(b) >> 8), byte(len(b))})
 		h.Write(b)
@@ -225,6 +239,23 @@ func newAnsweredSet(capacity int) answeredSet {
 }
 
 func (a *answeredSet) has(k instanceKey) bool { _, ok := a.keys[k]; return ok }
+
+// certifiedSet is the archive of certified P1 classes. It forgets nothing: a
+// forgotten class would earn again, and each class costs a discovery.
+type certifiedSet struct {
+	keys   map[instanceKey]struct{}
+	digest [32]byte
+}
+
+func (c *certifiedSet) has(k instanceKey) bool { _, ok := c.keys[k]; return ok }
+
+func (c *certifiedSet) add(k instanceKey) {
+	if c.keys == nil {
+		c.keys = map[instanceKey]struct{}{}
+	}
+	c.keys[k] = struct{}{}
+	c.digest = sha256.Sum256(append(c.digest[:], k[:]...))
+}
 
 func (a *answeredSet) add(k instanceKey) {
 	if a.has(k) {
@@ -319,8 +350,8 @@ func (e *taskEnv) Answer(vals []*big.Int) int64 {
 	if atTop {
 		e.top[inst.Family].correct++
 	}
-	k := keyOf(inst)
-	known := e.w.answered.has(k) // the set as of the start of the tick
+	k := keyOf(inst, vals)
+	known := e.w.answered.has(k) || e.w.certified.has(k) // the sets as of the start of the tick
 	for _, s := range e.successes {
 		known = known || s.key == k
 	}
@@ -362,13 +393,16 @@ func (w *World) payPool(envs []*taskEnv) error {
 		}
 	}
 	tc := w.cfg.Tasks
-	total := tc.Weights.sum()
+	if err := w.payDiscoveries(envs); err != nil {
+		return err
+	}
+	total := tc.Weights.poolSum()
 	if total == 0 {
 		return nil
 	}
 	for id := tasks.ID(1); id < tasks.NumIDs; id++ {
 		wf := tc.Weights.Of(id)
-		if wf == 0 {
+		if wf == 0 || isDiscovery(id) {
 			continue
 		}
 		share := tc.Pool * wf / total
@@ -403,6 +437,34 @@ func (w *World) payPool(envs []*taskEnv) error {
 				if err := w.events.Emit(rewardEvent(w.stats.Tick, e.o, s, pay)); err != nil {
 					return err
 				}
+			}
+		}
+	}
+	return nil
+}
+
+// payDiscoveries pays certificate_reward for every new certificate of a
+// discovery family, in ID order, and archives the class (ARCH 14.5, item 3).
+// The rewards count with the record rewards as discovery income.
+func (w *World) payDiscoveries(envs []*taskEnv) error {
+	pay := w.cfg.Tasks.CertReward
+	for _, e := range envs {
+		for _, s := range e.successes {
+			if s.known || !isDiscovery(s.inst.Family) {
+				continue
+			}
+			w.certified.add(s.key)
+			if pay <= 0 {
+				continue
+			}
+			fs := w.stats.Tasks.Of(s.inst.Family)
+			e.o.Energy += pay
+			e.o.Earned += pay
+			w.stats.Rewards += pay
+			fs.Paid += pay
+			fs.Rewarded++
+			if err := w.events.Emit(rewardEvent(w.stats.Tick, e.o, s, pay)); err != nil {
+				return err
 			}
 		}
 	}
