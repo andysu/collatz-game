@@ -388,3 +388,153 @@ func TestTeeRoutesRewards(t *testing.T) {
 		t.Fatalf("events.jsonl %q", log.String())
 	}
 }
+
+// A run of 2T ticks and a run of T ticks resumed for T more write the same
+// files, the same snapshots and the same final state.
+func TestResumeContinues(t *testing.T) {
+	cfg := shortConfig()
+	cfg.World.Seed = 4
+	cfg.Ticks, cfg.MetricsEvery, cfg.SnapshotEvery = 60, 10, 20
+	base := t.TempDir()
+	whole, part := filepath.Join(base, "whole"), filepath.Join(base, "part")
+	full := cfg
+	full.Ticks = 120
+	sa, err := Run(context.Background(), full, whole, Options{Now: fixed})
+	if err != nil || sa.Stopped != StopTicks {
+		t.Fatalf("%v, %s", err, sa.Stopped)
+	}
+	if _, err := Run(context.Background(), cfg, part, Options{Now: fixed}); err != nil {
+		t.Fatal(err)
+	}
+	sb, err := Resume(context.Background(), part, 60, Options{Now: fixed})
+	if err != nil || sb.Stopped != StopTicks {
+		t.Fatalf("resume: %v, %s", err, sb.Stopped)
+	}
+	if sa.Stats != sb.Stats || sa.Stats.Tick != 120 || sa.Stats.Records == 0 {
+		t.Fatalf("stats differ:\n%+v\n%+v", sa.Stats, sb.Stats)
+	}
+	for _, name := range []string{"events.jsonl", "metrics.jsonl", "candidates.jsonl", "genomes.jsonl", "rewards.jsonl", "ledger.jsonl",
+		"snapshots/manifest.jsonl", "snapshots/tick-000000000120.json.gz", "snapshots/tick-000000000060.json.gz"} {
+		a, err := os.ReadFile(filepath.Join(whole, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := os.ReadFile(filepath.Join(part, name))
+		if len(a) == 0 && name != "candidates.jsonl" && name != "rewards.jsonl" || !bytes.Equal(a, b) {
+			t.Errorf("%s differs (%d and %d bytes)", name, len(a), len(b))
+		}
+	}
+	m, err := ReadManifest(whole)
+	if err != nil || len(m) != 6 || m[5].Tick != 120 || m[2].Reason != ReasonSchedule {
+		t.Fatalf("manifest %+v, %v", m, err)
+	}
+}
+
+// A run that wrote past its last snapshot, or whose snapshot is damaged,
+// cannot be resumed.
+func TestResumeRejects(t *testing.T) {
+	cfg := shortConfig()
+	cfg.Ticks, cfg.SnapshotEvery = 20, 0
+	run := func(name string) string {
+		dir := filepath.Join(t.TempDir(), name)
+		if _, err := Run(context.Background(), cfg, dir, Options{Now: fixed}); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	appendTo := func(path, s string) {
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.WriteString(s)
+		f.Close()
+	}
+	dir := run("extra")
+	appendTo(filepath.Join(dir, "events.jsonl"), "{}\n")
+	if _, err := Resume(context.Background(), dir, 5, Options{Now: fixed}); !errors.Is(err, ErrSnapshot) {
+		t.Errorf("file grown after the snapshot: %v", err)
+	}
+
+	dir = run("damaged")
+	m, _ := ReadManifest(dir)
+	appendTo(filepath.Join(dir, SnapshotDir, m[len(m)-1].File), "x")
+	if _, err := Resume(context.Background(), dir, 5, Options{Now: fixed}); !errors.Is(err, ErrSnapshot) {
+		t.Errorf("damaged snapshot: %v", err)
+	}
+
+	dir = run("none")
+	os.RemoveAll(filepath.Join(dir, SnapshotDir))
+	if _, err := Resume(context.Background(), dir, 5, Options{Now: fixed}); !errors.Is(err, ErrSnapshot) {
+		t.Errorf("no snapshot: %v", err)
+	}
+
+	dir = run("config")
+	cpath := filepath.Join(dir, "config.json")
+	var c map[string]any
+	b, _ := os.ReadFile(cpath)
+	if err := json.Unmarshal(b, &c); err != nil {
+		t.Fatal(err)
+	}
+	ev := c["evaluator"].(map[string]any)
+	ev["budget"] = ev["budget"].(float64) + 1
+	b, _ = json.Marshal(c)
+	os.WriteFile(cpath, b, 0o644)
+	if _, err := Resume(context.Background(), dir, 5, Options{Now: fixed}); !errors.Is(err, ErrSnapshot) {
+		t.Errorf("evaluator changed in config.json: %v", err)
+	}
+
+	dir = run("ok")
+	if s, err := Resume(context.Background(), dir, 5, Options{Now: fixed}); err != nil || s.Stats.Tick != 25 {
+		t.Errorf("resume: %v, tick %d", err, s.Stats.Tick)
+	}
+}
+
+// After a crash the files may end exactly at a scheduled snapshot whose
+// metrics line was not written yet; such a run is not resumed, since the
+// metrics lines between them are lost.
+func TestResumeAfterCrash(t *testing.T) {
+	cfg := shortConfig()
+	cfg.Ticks, cfg.MetricsEvery, cfg.SnapshotEvery = 17, 10, 15
+	dir := filepath.Join(t.TempDir(), "run")
+	if _, err := Run(context.Background(), cfg, dir, Options{Now: fixed}); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := ReadManifest(dir)
+	if len(m) != 2 || m[0].Tick != 15 || m[0].MetricsTick != 10 || m[1].MetricsTick != 17 {
+		t.Fatalf("manifest %+v", m)
+	}
+	if m[0].LedgerRecords != m[1].LedgerRecords {
+		t.Fatalf("records between the snapshots: %d, %d", m[0].LedgerRecords, m[1].LedgerRecords)
+	}
+	// The state of the disk had the process been killed after tick 15.
+	for name, size := range m[0].Files {
+		if err := os.Truncate(filepath.Join(dir, name), size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	line, _ := json.Marshal(m[0])
+	os.WriteFile(filepath.Join(dir, SnapshotDir, "manifest.jsonl"), append(line, '\n'), 0o644)
+	_, err := Resume(context.Background(), dir, 5, Options{Now: fixed})
+	if !errors.Is(err, ErrSnapshot) || !strings.Contains(err.Error(), "metrics.jsonl ends at tick 10") {
+		t.Fatalf("resume after a crash: %v", err)
+	}
+}
+
+// A scheduled snapshot at the stop tick that precedes the stop metrics line
+// is followed by a stop snapshot, so the run can be resumed.
+func TestStopSnapshotAfterMetrics(t *testing.T) {
+	cfg := shortConfig()
+	cfg.Ticks, cfg.MetricsEvery, cfg.SnapshotEvery = 15, 10, 5
+	dir := filepath.Join(t.TempDir(), "run")
+	if _, err := Run(context.Background(), cfg, dir, Options{Now: fixed}); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := ReadManifest(dir)
+	if len(m) != 4 || m[2].Tick != 15 || m[3].Tick != 15 || m[3].Reason != ReasonStop {
+		t.Fatalf("manifest %+v", m)
+	}
+	if _, err := Resume(context.Background(), dir, 5, Options{Now: fixed}); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -32,11 +32,11 @@ func TestFileAppendAndReopen(t *testing.T) {
 	lf.Close()
 
 	lf, got, err := OpenFile(path)
-	if err != nil || len(got) != 3 {
+	if err != nil || len(got) != 3 || lf.LastHash() != got[2].Hash {
 		t.Fatalf("reopen: %d records, %v", len(got), err)
 	}
 	s, err := lf.Append(recs[3])
-	if err != nil || s.Seq != 3 || s.PrevHash != got[2].Hash {
+	if err != nil || s.Seq != 3 || s.PrevHash != got[2].Hash || lf.LastHash() != s.Hash {
 		t.Fatalf("continued append: seq %d, %v", s.Seq, err)
 	}
 	lf.Close()

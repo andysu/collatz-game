@@ -96,6 +96,43 @@ func TestBadInput(t *testing.T) {
 	}
 }
 
+// -resume continues a stopped run in its directory; it refuses the flags that
+// would change the run and a directory without snapshots.
+func TestResume(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "cal.json")
+	os.WriteFile(cfgPath, []byte(`{"world": {"slots": 100, "initial_population": 30, "min_population": 10}}`), 0o644)
+	runs := filepath.Join(dir, "runs")
+	if code, _, errOut := call(t, "-config", cfgPath, "-ticks", "20", "-seed", "9", "-runs", runs, "-every", "0"); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	entries, _ := os.ReadDir(runs)
+	runDir := filepath.Join(runs, entries[0].Name())
+	code, out, errOut := call(t, "-resume", runDir, "-ticks", "15", "-every", "0")
+	if code != 0 || !strings.Contains(out, "stopped: ticks after 35 ticks") || !strings.Contains(out, "results: "+runDir) {
+		t.Fatalf("exit %d:\n%s%s", code, out, errOut)
+	}
+	m, err := runner.ReadManifest(runDir)
+	if err != nil || len(m) != 2 || m[1].Tick != 35 {
+		t.Fatalf("manifest %+v, %v", m, err)
+	}
+	for name, args := range map[string][]string{
+		"config":       {"-resume", runDir, "-config", cfgPath},
+		"seed":         {"-resume", runDir, "-seed", "3"},
+		"runs":         {"-resume", runDir, "-runs", dir},
+		"print-config": {"-resume", runDir, "-print-config"},
+		"no snapshots": {"-resume", dir},
+		"empty":        {"-resume", "", "-runs", dir},
+	} {
+		if code, _, errOut := call(t, args...); code != 2 || errOut == "" {
+			t.Errorf("%s: exit %d, stderr %q", name, code, errOut)
+		}
+	}
+	if m, _ := runner.ReadManifest(runDir); len(m) != 2 {
+		t.Fatalf("refused resumes changed the run: %d snapshots", len(m))
+	}
+}
+
 // Runs started in the same second get distinct directories.
 func TestSameSecondRuns(t *testing.T) {
 	runs := t.TempDir()

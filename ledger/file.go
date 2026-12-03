@@ -38,7 +38,8 @@ type File struct {
 	w        *Writer
 	headPath string
 	count    uint64
-	err      error // set after a failure following a written line
+	lastHash string // hash of the last record, "" for an empty ledger
+	err      error  // set after a failure following a written line
 }
 
 // HeadPath returns the head file path for a ledger path.
@@ -79,6 +80,7 @@ func OpenFile(path string) (*File, []Record, error) {
 	var last *Record
 	if len(recs) > 0 {
 		last = &recs[len(recs)-1]
+		lf.lastHash = last.Hash
 	}
 	lf.w = NewWriter(f, last)
 	if err := lf.writeHead(last); err != nil {
@@ -148,6 +150,7 @@ func (lf *File) Append(r Record) (Record, error) {
 		return Record{}, err
 	}
 	lf.count++
+	lf.lastHash = stored.Hash
 	if err := lf.f.Sync(); err != nil {
 		lf.err = err
 		return stored, fmt.Errorf("%w: %v", ErrNotDurable, err)
@@ -161,6 +164,9 @@ func (lf *File) Append(r Record) (Record, error) {
 
 // Count returns the number of records in the ledger.
 func (lf *File) Count() uint64 { return lf.count }
+
+// LastHash returns the hash of the last record, "" for an empty ledger.
+func (lf *File) LastHash() string { return lf.lastHash }
 
 // Close closes the ledger file.
 func (lf *File) Close() error { return lf.f.Close() }

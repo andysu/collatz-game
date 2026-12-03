@@ -10,8 +10,11 @@
 //	metrics.jsonl    state of the process at tick 0, every metrics_every ticks and at the stop
 //	candidates.jsonl new numbers that did not descend within the evaluator budget
 //	genomes.jsonl    every distinct genome of the run, written when first seen
-//	rewards.jsonl    every correct task answer paid from the pool
+//	rewards.jsonl    every paid task answer: pool shares and P1 certificates
 //	summary.json     final counters
+//	snapshots/       world snapshots (tick-<tick>.json.gz) every snapshot_every
+//	                 ticks and at the stop, listed in manifest.jsonl with the
+//	                 sizes of the files above; Resume continues from the last
 package runner
 
 import (
@@ -39,22 +42,23 @@ const MaxTicks = 1 << 40
 // Config is the full run configuration. Every parameter has a default in
 // DefaultConfig; a configuration file only needs the values it changes.
 type Config struct {
-	Ticks        uint64           `json:"ticks"`
-	MetricsEvery uint64           `json:"metrics_every"` // ticks between metrics lines; 0 writes only tick 0 and the stop
-	World        ecosystem.Config `json:"world"`
-	Evaluator    evaluator.Config `json:"evaluator"`
+	Ticks         uint64           `json:"ticks"`
+	MetricsEvery  uint64           `json:"metrics_every"`  // ticks between metrics lines; 0 writes only tick 0 and the stop
+	SnapshotEvery uint64           `json:"snapshot_every"` // ticks between snapshots; 0 writes one only at the stop
+	World         ecosystem.Config `json:"world"`
+	Evaluator     evaluator.Config `json:"evaluator"`
 }
 
 // DefaultConfig is the configuration used when a file does not set a value.
-var DefaultConfig = Config{Ticks: 1_000, MetricsEvery: 100, World: ecosystem.DefaultConfig, Evaluator: evaluator.DefaultConfig}
+var DefaultConfig = Config{Ticks: 1_000, MetricsEvery: 100, SnapshotEvery: 10_000, World: ecosystem.DefaultConfig, Evaluator: evaluator.DefaultConfig}
 
 // Validate checks the configuration.
 func (c Config) Validate() error {
 	if c.Ticks < 1 || c.Ticks > MaxTicks {
 		return fmt.Errorf("%w: ticks must be in [1, 2^40]", ErrInvalidConfig)
 	}
-	if c.MetricsEvery > MaxTicks {
-		return fmt.Errorf("%w: metrics_every must be at most 2^40", ErrInvalidConfig)
+	if c.MetricsEvery > MaxTicks || c.SnapshotEvery > MaxTicks {
+		return fmt.Errorf("%w: metrics_every and snapshot_every must be at most 2^40", ErrInvalidConfig)
 	}
 	if err := c.World.Validate(); err != nil {
 		return fmt.Errorf("%w: world: %w", ErrInvalidConfig, err)
@@ -132,10 +136,6 @@ type Options struct {
 // also when a tick fails.
 func Run(ctx context.Context, cfg Config, dir string, opt Options) (Summary, error) {
 	sum := Summary{Dir: dir}
-	now := opt.Now
-	if now == nil {
-		now = time.Now
-	}
 	if err := cfg.Validate(); err != nil {
 		return sum, err
 	}
@@ -145,73 +145,175 @@ func Run(ctx context.Context, cfg Config, dir string, opt Options) (Summary, err
 	if err := writeJSON(filepath.Join(dir, "config.json"), cfg); err != nil {
 		return sum, err
 	}
-	lf, prior, err := ledger.OpenFile(filepath.Join(dir, "ledger.jsonl"))
+	r, err := open(cfg, dir, opt, false)
+	if err != nil {
+		return sum, err
+	}
+	defer r.close()
+	w, err := ecosystem.New(cfg.World, r.ev, r.sink)
+	if err != nil {
+		return sum, err
+	}
+	return r.run(ctx, w, opt)
+}
+
+// Resume continues the run in dir from its last snapshot for ticks more
+// ticks (0: the ticks of its config.json). The run must have stopped cleanly
+// after that snapshot: its files and ledger must be exactly as the snapshot
+// manifest records them; otherwise (e.g. after a crash) continue from an
+// earlier snapshot in a new branch instead. New lines are appended to the run files; summary.json is
+// rewritten.
+func Resume(ctx context.Context, dir string, ticks uint64, opt Options) (Summary, error) {
+	sum := Summary{Dir: dir}
+	snap, err := lastSnapshot(dir)
+	if err != nil {
+		return sum, err
+	}
+	f, err := os.Open(filepath.Join(dir, "config.json"))
 	if err != nil {
 		return sum, fmt.Errorf("runner: %w", err)
 	}
-	defer lf.Close()
-	var outs outputs
-	defer outs.close()
-	events, err := outs.create(dir, "events.jsonl")
+	cfg, err := LoadConfig(f)
+	f.Close()
 	if err != nil {
 		return sum, err
 	}
-	metricsOut, err := outs.create(dir, "metrics.jsonl")
+	if runConfigHash(cfg) != snap.ConfigHash {
+		return sum, fmt.Errorf("%w: config.json differs from the configuration of the snapshot; change the configuration in a new branch", ErrSnapshot)
+	}
+	if snap.MetricsTick != snap.Tick {
+		// The run did not stop at this snapshot (e.g. it crashed): the metrics
+		// lines between them are lost.
+		return sum, fmt.Errorf("%w: metrics.jsonl ends at tick %d, the snapshot is of tick %d; continue from it in a new branch",
+			ErrSnapshot, snap.MetricsTick, snap.Tick)
+	}
+	if ticks > 0 {
+		cfg.Ticks = ticks
+	}
+	if err := cfg.Validate(); err != nil {
+		return sum, err
+	}
+	r, err := open(cfg, dir, opt, true)
 	if err != nil {
 		return sum, err
 	}
-	candidatesOut, err := outs.create(dir, "candidates.jsonl")
+	defer r.close()
+	if err := r.matches(snap); err != nil {
+		return sum, err
+	}
+	w, err := readSnapshot(dir, snap, r.ev, r.sink)
 	if err != nil {
 		return sum, err
 	}
-	genomesOut, err := outs.create(dir, "genomes.jsonl")
-	if err != nil {
+	if ecosystem.ConfigHash(w.Config()) != ecosystem.ConfigHash(cfg.World) {
+		return sum, fmt.Errorf("%w: the snapshot was taken with another world configuration than config.json", ErrSnapshot)
+	}
+	if w.Stats().Population == 0 {
+		return sum, fmt.Errorf("%w: the population is extinct", ErrSnapshot)
+	}
+	if err := r.genomes.load(filepath.Join(dir, "genomes.jsonl")); err != nil {
 		return sum, err
 	}
-	rewardsOut, err := outs.create(dir, "rewards.jsonl")
-	if err != nil {
-		return sum, err
-	}
-	metrics := &metricsLog{enc: json.NewEncoder(metricsOut)}
+	r.metrics.prev, r.metrics.written = w.Stats(), true // the stop line of the snapshot tick is written
+	r.last = &snap
+	return r.run(ctx, w, opt)
+}
 
-	ev, err := evaluator.New(cfg.Evaluator, lf, now, prior)
-	if err != nil {
-		return sum, err
+// runFiles are the open files and logs of a run.
+type runFiles struct {
+	cfg     Config
+	dir     string
+	lf      *ledger.File
+	outs    outputs
+	ev      *evaluator.Evaluator
+	sink    tee
+	metrics *metricsLog
+	genomes *genomeLog
+	last    *SnapshotEntry // the last snapshot of this run, if any
+}
+
+// open opens the ledger and the run files of dir: new files, or for a resumed
+// run the existing ones for appending.
+func open(cfg Config, dir string, opt Options, appending bool) (*runFiles, error) {
+	now := opt.Now
+	if now == nil {
+		now = time.Now
 	}
-	sink := tee{[]ecosystem.EventSink{ecosystem.NewJSONLSink(events), candidateLog{json.NewEncoder(candidatesOut), cfg.Evaluator.Budget},
-		&genomeLog{json.NewEncoder(genomesOut), map[string]bool{}}}, rewardLog{json.NewEncoder(rewardsOut)}, opt.Observer}
-	w, err := ecosystem.New(cfg.World, ev, sink)
+	r := &runFiles{cfg: cfg, dir: dir}
+	lf, prior, err := ledger.OpenFile(filepath.Join(dir, "ledger.jsonl"))
 	if err != nil {
-		return sum, err
+		return nil, fmt.Errorf("runner: %w", err)
 	}
+	r.lf = lf
+	var enc [len(runFileNames)]*json.Encoder
+	for i, name := range runFileNames {
+		b, err := r.outs.open(dir, name, appending)
+		if err != nil {
+			r.close()
+			return nil, err
+		}
+		enc[i] = json.NewEncoder(b)
+	}
+	r.metrics = &metricsLog{enc: enc[1]}
+	r.genomes = &genomeLog{enc[3], map[string]bool{}}
+	r.ev, err = evaluator.New(cfg.Evaluator, lf, now, prior)
+	if err != nil {
+		r.close()
+		return nil, err
+	}
+	r.sink = tee{[]ecosystem.EventSink{ecosystem.NewJSONLSink(r.outs.bufs[0]), candidateLog{enc[2], cfg.Evaluator.Budget}, r.genomes},
+		rewardLog{enc[4]}, opt.Observer}
+	return r, nil
+}
+
+// runFileNames are the JSON Lines files of a run, in the order of outputs.
+var runFileNames = [...]string{"events.jsonl", "metrics.jsonl", "candidates.jsonl", "genomes.jsonl", "rewards.jsonl"}
+
+func (r *runFiles) close() {
+	r.outs.close()
+	r.lf.Close()
+}
+
+// run steps w for cfg.Ticks ticks and writes the results.
+func (r *runFiles) run(ctx context.Context, w *ecosystem.World, opt Options) (Summary, error) {
+	cfg := r.cfg
+	sum := Summary{Dir: r.dir}
 	if opt.Observer != nil {
-		opt.Observer.Observe(w, ev.Niches(), "")
+		opt.Observer.Observe(w, r.ev.Niches(), "")
 	}
-	if err := metrics.write(w, ev.Niches()); err != nil {
+	if err := r.metrics.write(w, r.ev.Niches()); err != nil {
 		return sum, fmt.Errorf("runner: metrics: %w", err)
 	}
 
 	sum.Stopped = StopTicks
 	var runErr error
+	fail := func(err error) {
+		runErr = err
+		sum.Stopped = StopError
+		sum.Error = err.Error()
+	}
 	for t := uint64(0); t < cfg.Ticks; t++ {
 		if ctx.Err() != nil {
 			sum.Stopped = StopInterrupted
 			break
 		}
-		if runErr = w.Step(); runErr != nil {
-			sum.Stopped = StopError
-			sum.Error = runErr.Error()
+		if err := w.Step(); err != nil {
+			fail(err)
 			break
 		}
 		if opt.Observer != nil {
-			opt.Observer.Observe(w, ev.Niches(), "")
+			opt.Observer.Observe(w, r.ev.Niches(), "")
 		}
 		s := w.Stats()
 		if cfg.MetricsEvery > 0 && s.Tick%cfg.MetricsEvery == 0 {
-			if runErr = metrics.write(w, ev.Niches()); runErr != nil {
-				runErr = fmt.Errorf("runner: metrics: %w", runErr)
-				sum.Stopped = StopError
-				sum.Error = runErr.Error()
+			if err := r.metrics.write(w, r.ev.Niches()); err != nil {
+				fail(fmt.Errorf("runner: metrics: %w", err))
+				break
+			}
+		}
+		if cfg.SnapshotEvery > 0 && s.Tick%cfg.SnapshotEvery == 0 {
+			if err := r.snapshot(w, ReasonSchedule); err != nil {
+				fail(err)
 				break
 			}
 		}
@@ -231,21 +333,25 @@ func Run(ctx context.Context, cfg Config, dir string, opt Options) (Summary, err
 		}
 	}
 	if opt.Observer != nil {
-		opt.Observer.Observe(w, ev.Niches(), sum.Stopped)
+		opt.Observer.Observe(w, r.ev.Niches(), sum.Stopped)
 	}
 
-	if err := metrics.write(w, ev.Niches()); err != nil && runErr == nil {
+	if err := r.metrics.write(w, r.ev.Niches()); err != nil && runErr == nil {
 		runErr = fmt.Errorf("runner: metrics: %w", err)
 	}
+	// A failed tick may leave the world half-way through: no snapshot then.
+	if sum.Stopped != StopError && runErr == nil {
+		runErr = r.snapshot(w, ReasonStop)
+	}
 	sum.Stats = w.Stats()
-	sum.Niches = ev.Niches()
+	sum.Niches = r.ev.Niches()
 	c := countAlive(w)
 	sum.Families, sum.MaxGeneration = c.families, c.maxGeneration
 
-	if err := outs.close(); err != nil && runErr == nil {
+	if err := r.outs.close(); err != nil && runErr == nil {
 		runErr = err
 	}
-	if err := writeJSON(filepath.Join(dir, "summary.json"), sum); err != nil && runErr == nil {
+	if err := writeJSON(filepath.Join(r.dir, "summary.json"), sum); err != nil && runErr == nil {
 		runErr = err
 	}
 	return sum, runErr
@@ -281,8 +387,13 @@ type outputs struct {
 	bufs  []*bufio.Writer
 }
 
-func (o *outputs) create(dir, name string) (*bufio.Writer, error) {
-	f, err := os.Create(filepath.Join(dir, name))
+// open creates the file name in dir, or opens it for appending.
+func (o *outputs) open(dir, name string, appending bool) (*bufio.Writer, error) {
+	flags := os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	if appending {
+		flags = os.O_WRONLY | os.O_APPEND
+	}
+	f, err := os.OpenFile(filepath.Join(dir, name), flags, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("runner: %w", err)
 	}

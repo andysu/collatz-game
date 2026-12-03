@@ -2,7 +2,11 @@
 //
 //	cal [-config file.json] [-ticks N] [-seed S] [-runs dir] [-every N]
 //	    [-serve 127.0.0.1:PORT [-tick-delay D]]
+//	cal -resume <run dir> [-ticks N] [-every N] [-serve ...]
 //	cal -print-config
+//
+// -resume continues a stopped run from its last snapshot in the same
+// directory for -ticks more ticks (default: the ticks of its config.json).
 //
 // With -serve the web observer shows the running world at
 // http://127.0.0.1:PORT/; after the run it keeps serving the final state
@@ -71,12 +75,25 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	printConfig := fs.Bool("print-config", false, "print the effective configuration as JSON and exit")
 	serve := fs.String("serve", "", "serve the web observer on this address (host must be 127.0.0.1), e.g. 127.0.0.1:8080")
 	tickDelay := fs.Duration("tick-delay", 0, "pause after every tick (default 100ms with -serve, otherwise 0)")
+	resume := fs.String("resume", "", "continue the stopped run in this directory from its last snapshot")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "cal: unexpected arguments: %v\n", fs.Args())
 		return exitUsage
+	}
+	if flagSet(fs, "resume") {
+		if *resume == "" {
+			fmt.Fprintf(stderr, "cal: -resume needs a run directory\n")
+			return exitUsage
+		}
+		for _, name := range []string{"config", "seed", "runs", "print-config"} {
+			if flagSet(fs, name) {
+				fmt.Fprintf(stderr, "cal: -%s cannot be used with -resume: the run keeps its configuration and directory\n", name)
+				return exitUsage
+			}
+		}
 	}
 
 	cfg := runner.DefaultConfig
@@ -137,17 +154,35 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "observer: http://%s/\n", ln.Addr())
 	}
 
-	if err := os.MkdirAll(*runs, 0o755); err != nil {
-		fmt.Fprintf(stderr, "cal: %v\n", err)
-		return exitFailure
-	}
-	// Runs started in the same second get the suffixes -2, -3, ...
-	name := runner.DirName(cfg.World.Seed, time.Now())
-	dir := filepath.Join(*runs, name)
-	sum, err := runner.Run(ctx, cfg, dir, opt)
-	for i := 2; i <= 1000 && errors.Is(err, os.ErrExist) && sum.Stopped == ""; i++ {
-		dir = filepath.Join(*runs, fmt.Sprintf("%s-%d", name, i))
+	var sum runner.Summary
+	var err error
+	dir := *resume
+	if dir != "" {
+		resumeTicks := uint64(0)
+		if flagSet(fs, "ticks") {
+			resumeTicks = *ticks
+		}
+		sum, err = runner.Resume(ctx, dir, resumeTicks, opt)
+		if err != nil && sum.Stopped == "" {
+			fmt.Fprintf(stderr, "cal: %v\n", err)
+			if errors.Is(err, runner.ErrInvalidConfig) || errors.Is(err, runner.ErrSnapshot) {
+				return exitUsage
+			}
+			return exitFailure
+		}
+	} else {
+		if err := os.MkdirAll(*runs, 0o755); err != nil {
+			fmt.Fprintf(stderr, "cal: %v\n", err)
+			return exitFailure
+		}
+		// Runs started in the same second get the suffixes -2, -3, ...
+		name := runner.DirName(cfg.World.Seed, time.Now())
+		dir = filepath.Join(*runs, name)
 		sum, err = runner.Run(ctx, cfg, dir, opt)
+		for i := 2; i <= 1000 && errors.Is(err, os.ErrExist) && sum.Stopped == ""; i++ {
+			dir = filepath.Join(*runs, fmt.Sprintf("%s-%d", name, i))
+			sum, err = runner.Run(ctx, cfg, dir, opt)
+		}
 	}
 	if err != nil && sum.Stopped == "" {
 		if _, serr := os.Stat(dir); serr == nil && !errors.Is(err, os.ErrExist) {
