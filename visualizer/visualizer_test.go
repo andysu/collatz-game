@@ -36,7 +36,7 @@ func world(t *testing.T) (*ecosystem.World, *evaluator.Evaluator, *Server) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Observe(w, ev.Niches(), "")
+	s.Observe(w, ev.Niches(), "", nil)
 	return w, ev, s
 }
 
@@ -46,7 +46,7 @@ func step(t *testing.T, w *ecosystem.World, ev *evaluator.Evaluator, s *Server, 
 		if err := w.Step(); err != nil {
 			t.Fatal(err)
 		}
-		s.Observe(w, ev.Niches(), "")
+		s.Observe(w, ev.Niches(), "", nil)
 	}
 }
 
@@ -292,10 +292,10 @@ func TestStream(t *testing.T) {
 		}
 	}
 
-	// The final observation carries the stop reason.
-	s.Observe(w, ev.Niches(), "ticks")
-	if m := readMessage(t, r); m.Stopped != "ticks" {
-		t.Fatalf("stopped %q", m.Stopped)
+	// The final observation carries the stop reason and the freeze triggers.
+	s.Observe(w, ev.Niches(), "frozen", []string{"schedule", "economy"})
+	if m := readMessage(t, r); m.Stopped != "frozen" || len(m.Freeze) != 2 || m.Freeze[1] != "economy" {
+		t.Fatalf("stopped %q, freeze %v", m.Stopped, m.Freeze)
 	}
 
 	// Cancelling the server ends the open stream.

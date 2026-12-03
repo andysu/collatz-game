@@ -133,6 +133,34 @@ func TestResume(t *testing.T) {
 	}
 }
 
+// A run that freezes prints its triggers and the report; -archive-run records
+// the decision, after which -resume refuses the run.
+func TestFreezeAndArchive(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "cal.json")
+	os.WriteFile(cfgPath, []byte(`{"freeze": {"every": 10}, "world": {"slots": 100, "initial_population": 30, "min_population": 10}}`), 0o644)
+	runs := filepath.Join(dir, "runs")
+	code, out, errOut := call(t, "-config", cfgPath, "-ticks", "25", "-seed", "9", "-runs", runs, "-every", "0")
+	if code != 0 || !strings.Contains(out, "stopped: frozen after 10 ticks") || !strings.Contains(out, "freeze: schedule: ") ||
+		!strings.Contains(out, "freeze-000000000010.json") {
+		t.Fatalf("exit %d:\n%s%s", code, out, errOut)
+	}
+	entries, _ := os.ReadDir(runs)
+	runDir := filepath.Join(runs, entries[0].Name())
+	if code, _, _ := call(t, "-archive-run", runDir, "-ticks", "5"); code != 2 {
+		t.Fatalf("-archive-run with another flag: exit %d", code)
+	}
+	if code, out, errOut := call(t, "-archive-run", runDir); code != 0 || !strings.Contains(out, "archived: ") {
+		t.Fatalf("exit %d:\n%s%s", code, out, errOut)
+	}
+	if code, _, errOut := call(t, "-resume", runDir); code != 2 || !strings.Contains(errOut, "archived") {
+		t.Fatalf("resumed an archived run: exit %d, %s", code, errOut)
+	}
+	if code, _, _ := call(t, "-archive-run", dir); code != 2 {
+		t.Fatalf("archived a directory that is not a run: exit %d", code)
+	}
+}
+
 // Runs started in the same second get distinct directories.
 func TestSameSecondRuns(t *testing.T) {
 	runs := t.TempDir()

@@ -3,10 +3,14 @@
 //	cal [-config file.json] [-ticks N] [-seed S] [-runs dir] [-every N]
 //	    [-serve 127.0.0.1:PORT [-tick-delay D]]
 //	cal -resume <run dir> [-ticks N] [-every N] [-serve ...]
+//	cal -archive-run <run dir>
 //	cal -print-config
 //
-// -resume continues a stopped run from its last snapshot in the same
-// directory for -ticks more ticks (default: the ticks of its config.json).
+// A run freezes by itself on the triggers of its configuration (section
+// "freeze"): it writes a snapshot and freeze-<tick>.json and stops. A person
+// then decides: -resume continues a stopped or frozen run from its last
+// snapshot in the same directory for -ticks more ticks (default: the ticks of
+// its config.json); -archive-run marks it as finished in run.json.
 //
 // With -serve the web observer shows the running world at
 // http://127.0.0.1:PORT/; after the run it keeps serving the final state
@@ -76,12 +80,29 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	serve := fs.String("serve", "", "serve the web observer on this address (host must be 127.0.0.1), e.g. 127.0.0.1:8080")
 	tickDelay := fs.Duration("tick-delay", 0, "pause after every tick (default 100ms with -serve, otherwise 0)")
 	resume := fs.String("resume", "", "continue the stopped run in this directory from its last snapshot")
+	archive := fs.String("archive-run", "", "mark the run in this directory as archived")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "cal: unexpected arguments: %v\n", fs.Args())
 		return exitUsage
+	}
+	if flagSet(fs, "archive-run") {
+		if fs.NFlag() != 1 || *archive == "" {
+			fmt.Fprintf(stderr, "cal: -archive-run takes a run directory and no other flags\n")
+			return exitUsage
+		}
+		st, err := runner.Archive(*archive)
+		if err != nil {
+			fmt.Fprintf(stderr, "cal: %v\n", err)
+			if errors.Is(err, runner.ErrNoStatus) {
+				return exitUsage
+			}
+			return exitFailure
+		}
+		fmt.Fprintf(stdout, "archived: %s at tick %d\n", *archive, st.Tick)
+		return exitOK
 	}
 	if flagSet(fs, "resume") {
 		if *resume == "" {
@@ -200,6 +221,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "births %d, deaths %d, immigrants %d\n", s.Births, s.Deaths, s.Immigrants)
 	fmt.Fprintf(stdout, "records %d in %d niches\n", s.Records, sum.Niches)
 	fmt.Fprintf(stdout, "results: %s\n", dir)
+	if sum.Stopped == runner.StopFrozen && err == nil {
+		for _, t := range sum.Freeze {
+			fmt.Fprintf(stdout, "freeze: %s: %s\n", t.Name, t.Detail)
+		}
+		fmt.Fprintf(stdout, "report: %s\n", filepath.Join(dir, runner.FreezeFile(s.Tick)))
+		fmt.Fprintf(stdout, "decide: cal -resume %s, or cal -archive-run %s\n", dir, dir)
+	}
 	if obs != nil && err == nil && sum.Stopped != runner.StopInterrupted {
 		fmt.Fprintf(stdout, "observer keeps showing the final state; Ctrl+C to exit\n")
 		select {

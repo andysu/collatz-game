@@ -12,6 +12,8 @@
 //	genomes.jsonl    every distinct genome of the run, written when first seen
 //	rewards.jsonl    every paid task answer: pool shares and P1 certificates
 //	summary.json     final counters
+//	run.json         status: running, frozen, stopped or archived
+//	freeze-<tick>.json  report of a freeze (FreezeConfig), for analysis
 //	snapshots/       world snapshots (tick-<tick>.json.gz) every snapshot_every
 //	                 ticks and at the stop, listed in manifest.jsonl with the
 //	                 sizes of the files above; Resume continues from the last
@@ -45,12 +47,13 @@ type Config struct {
 	Ticks         uint64           `json:"ticks"`
 	MetricsEvery  uint64           `json:"metrics_every"`  // ticks between metrics lines; 0 writes only tick 0 and the stop
 	SnapshotEvery uint64           `json:"snapshot_every"` // ticks between snapshots; 0 writes one only at the stop
+	Freeze        FreezeConfig     `json:"freeze"`
 	World         ecosystem.Config `json:"world"`
 	Evaluator     evaluator.Config `json:"evaluator"`
 }
 
 // DefaultConfig is the configuration used when a file does not set a value.
-var DefaultConfig = Config{Ticks: 1_000, MetricsEvery: 100, SnapshotEvery: 10_000, World: ecosystem.DefaultConfig, Evaluator: evaluator.DefaultConfig}
+var DefaultConfig = Config{Ticks: 1_000, MetricsEvery: 100, SnapshotEvery: 10_000, Freeze: DefaultFreeze, World: ecosystem.DefaultConfig, Evaluator: evaluator.DefaultConfig}
 
 // Validate checks the configuration.
 func (c Config) Validate() error {
@@ -59,6 +62,9 @@ func (c Config) Validate() error {
 	}
 	if c.MetricsEvery > MaxTicks || c.SnapshotEvery > MaxTicks {
 		return fmt.Errorf("%w: metrics_every and snapshot_every must be at most 2^40", ErrInvalidConfig)
+	}
+	if err := c.Freeze.Validate(); err != nil {
+		return err
 	}
 	if err := c.World.Validate(); err != nil {
 		return fmt.Errorf("%w: world: %w", ErrInvalidConfig, err)
@@ -93,6 +99,7 @@ const (
 	StopExtinct     = "extinct"     // the population died out
 	StopInterrupted = "interrupted" // the context was cancelled
 	StopError       = "error"       // a tick failed; see the returned error
+	StopFrozen      = "frozen"      // a freeze trigger fired; see Summary.Freeze
 )
 
 // Summary is the result of a run, also written to summary.json.
@@ -100,6 +107,7 @@ type Summary struct {
 	Dir           string          `json:"dir"`
 	Stopped       string          `json:"stopped"`
 	Error         string          `json:"error,omitempty"`
+	Freeze        []Trigger       `json:"freeze,omitempty"` // the fired triggers of a freeze
 	Stats         ecosystem.Stats `json:"stats"`
 	Families      int             `json:"families"` // distinct founders of the living organisms
 	MaxGeneration uint64          `json:"max_generation"`
@@ -115,11 +123,12 @@ func DirName(seed uint64, start time.Time) string {
 // Observer watches a run, e.g. the web observer. Emit receives every world
 // event; Observe is called after the world is created, after every tick and
 // once more when the run stops (stopped is then the stop reason, otherwise
-// ""). Both are called from the goroutine running the world, so Observe may
-// read the world; it must not keep references to its mutable state.
+// "", and triggers names the fired triggers of a freeze). Both are called
+// from the goroutine running the world, so Observe may read the world; it
+// must not keep references to its mutable state.
 type Observer interface {
 	ecosystem.EventSink
-	Observe(w *ecosystem.World, niches int, stopped string)
+	Observe(w *ecosystem.World, niches int, stopped string, triggers []string)
 }
 
 // Options are the optional settings of Run.
@@ -154,6 +163,7 @@ func Run(ctx context.Context, cfg Config, dir string, opt Options) (Summary, err
 	if err != nil {
 		return sum, err
 	}
+	r.freeze = newFreezeState(cfg.Freeze, observe(w))
 	return r.run(ctx, w, opt)
 }
 
@@ -165,6 +175,9 @@ func Run(ctx context.Context, cfg Config, dir string, opt Options) (Summary, err
 // rewritten.
 func Resume(ctx context.Context, dir string, ticks uint64, opt Options) (Summary, error) {
 	sum := Summary{Dir: dir}
+	if st, err := ReadStatus(dir); err == nil && st.Status == StatusArchived {
+		return sum, fmt.Errorf("%w: %w", ErrSnapshot, ErrArchived)
+	}
 	snap, err := lastSnapshot(dir)
 	if err != nil {
 		return sum, err
@@ -215,7 +228,7 @@ func Resume(ctx context.Context, dir string, ticks uint64, opt Options) (Summary
 		return sum, err
 	}
 	r.metrics.prev, r.metrics.written = w.Stats(), true // the stop line of the snapshot tick is written
-	r.last = &snap
+	r.last, r.freeze = &snap, snap.Freeze
 	return r.run(ctx, w, opt)
 }
 
@@ -230,6 +243,7 @@ type runFiles struct {
 	metrics *metricsLog
 	genomes *genomeLog
 	last    *SnapshotEntry // the last snapshot of this run, if any
+	freeze  FreezeState
 }
 
 // open opens the ledger and the run files of dir: new files, or for a resumed
@@ -279,10 +293,13 @@ func (r *runFiles) run(ctx context.Context, w *ecosystem.World, opt Options) (Su
 	cfg := r.cfg
 	sum := Summary{Dir: r.dir}
 	if opt.Observer != nil {
-		opt.Observer.Observe(w, r.ev.Niches(), "")
+		opt.Observer.Observe(w, r.ev.Niches(), "", nil)
 	}
 	if err := r.metrics.write(w, r.ev.Niches()); err != nil {
 		return sum, fmt.Errorf("runner: metrics: %w", err)
+	}
+	if err := writeStatus(r.dir, RunStatus{Status: StatusRunning, Tick: w.Stats().Tick}); err != nil {
+		return sum, err
 	}
 
 	sum.Stopped = StopTicks
@@ -302,7 +319,7 @@ func (r *runFiles) run(ctx context.Context, w *ecosystem.World, opt Options) (Su
 			break
 		}
 		if opt.Observer != nil {
-			opt.Observer.Observe(w, r.ev.Niches(), "")
+			opt.Observer.Observe(w, r.ev.Niches(), "", nil)
 		}
 		s := w.Stats()
 		if cfg.MetricsEvery > 0 && s.Tick%cfg.MetricsEvery == 0 {
@@ -311,7 +328,10 @@ func (r *runFiles) run(ctx context.Context, w *ecosystem.World, opt Options) (Su
 				break
 			}
 		}
-		if cfg.SnapshotEvery > 0 && s.Tick%cfg.SnapshotEvery == 0 {
+		// The triggers see every tick before its snapshot, so that a run
+		// resumed from it continues them exactly.
+		fired := r.freeze.check(cfg.Freeze, observe(w))
+		if cfg.SnapshotEvery > 0 && s.Tick%cfg.SnapshotEvery == 0 && len(fired) == 0 {
 			if err := r.snapshot(w, ReasonSchedule); err != nil {
 				fail(err)
 				break
@@ -325,6 +345,10 @@ func (r *runFiles) run(ctx context.Context, w *ecosystem.World, opt Options) (Su
 			sum.Stopped = StopExtinct
 			break
 		}
+		if len(fired) > 0 {
+			sum.Stopped, sum.Freeze = StopFrozen, fired
+			break
+		}
 		if opt.TickDelay > 0 && t+1 < cfg.Ticks {
 			select {
 			case <-ctx.Done():
@@ -333,7 +357,11 @@ func (r *runFiles) run(ctx context.Context, w *ecosystem.World, opt Options) (Su
 		}
 	}
 	if opt.Observer != nil {
-		opt.Observer.Observe(w, r.ev.Niches(), sum.Stopped)
+		var names []string
+		for _, t := range sum.Freeze {
+			names = append(names, t.Name)
+		}
+		opt.Observer.Observe(w, r.ev.Niches(), sum.Stopped, names)
 	}
 
 	if err := r.metrics.write(w, r.ev.Niches()); err != nil && runErr == nil {
@@ -341,7 +369,24 @@ func (r *runFiles) run(ctx context.Context, w *ecosystem.World, opt Options) (Su
 	}
 	// A failed tick may leave the world half-way through: no snapshot then.
 	if sum.Stopped != StopError && runErr == nil {
-		runErr = r.snapshot(w, ReasonStop)
+		reason := ReasonStop
+		if sum.Stopped == StopFrozen {
+			reason = ReasonFreeze
+		}
+		runErr = r.snapshot(w, reason)
+	}
+	status := RunStatus{Status: StatusStopped, Tick: w.Stats().Tick, Stopped: sum.Stopped}
+	if r.last != nil && r.last.Tick == status.Tick {
+		status.Snapshot = r.last.File
+	}
+	if sum.Stopped == StopFrozen {
+		status.Triggers = sum.Freeze
+		if runErr == nil {
+			report := FreezeFile(status.Tick)
+			if runErr = writeJSON(filepath.Join(r.dir, report), freezeReport(w, r.ev.Niches(), sum.Freeze, r.last)); runErr == nil {
+				status.Status, status.Report = StatusFrozen, report
+			}
+		}
 	}
 	sum.Stats = w.Stats()
 	sum.Niches = r.ev.Niches()
@@ -351,7 +396,14 @@ func (r *runFiles) run(ctx context.Context, w *ecosystem.World, opt Options) (Su
 	if err := r.outs.close(); err != nil && runErr == nil {
 		runErr = err
 	}
+	if runErr != nil && sum.Error == "" {
+		sum.Error = runErr.Error() // a final file was not written
+	}
+	status.Error = sum.Error
 	if err := writeJSON(filepath.Join(r.dir, "summary.json"), sum); err != nil && runErr == nil {
+		runErr = err
+	}
+	if err := writeStatus(r.dir, status); err != nil && runErr == nil {
 		runErr = err
 	}
 	return sum, runErr
@@ -422,8 +474,5 @@ func writeJSON(path string, v any) error {
 	if err != nil {
 		return fmt.Errorf("runner: %w", err)
 	}
-	if err := os.WriteFile(path, append(b, '\n'), 0o644); err != nil {
-		return fmt.Errorf("runner: %w", err)
-	}
-	return nil
+	return writeAtomic(path, append(b, '\n'))
 }

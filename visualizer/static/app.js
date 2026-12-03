@@ -257,10 +257,18 @@ function addEvents(events) {
 // --- stream --------------------------------------------------------------
 
 const stopReason = { ticks: "усі тіки виконано", extinct: "популяція вимерла", interrupted: "перервано", error: "помилка" };
+const freezeTrigger = {
+  schedule: "за розкладом", population: "загроза вимирання", stagnation: "застій",
+  dominance: "домінування родини", economy: "перекіс економіки",
+};
 
 function setStatus() {
   let state = connection, text;
-  if (snap && snap.stopped) {
+  if (snap && snap.stopped === "frozen") {
+    state = "frozen";
+    const why = (snap.freeze || []).map((t) => freezeTrigger[t] || t).join(", ");
+    text = `FROZEN · тік ${fmt.format(snap.stats.tick)} · ${why}. Рішення: продовжити (-resume) або архів (-archive-run)`;
+  } else if (snap && snap.stopped) {
     state = "stopped";
     text = `Запуск завершено (${stopReason[snap.stopped] || snap.stopped}) · тік ${fmt.format(snap.stats.tick)}`;
   } else if (connection === "lost") {

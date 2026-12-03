@@ -86,6 +86,7 @@ type Snapshot struct {
 	Stats   ecosystem.Stats `json:"stats"`
 	Niches  int             `json:"niches"`
 	Stopped string          `json:"stopped,omitempty"` // stop reason once the run has ended
+	Freeze  []string        `json:"freeze,omitempty"`  // fired triggers when it froze
 	Cells   []Cell          `json:"cells"`
 }
 
@@ -190,7 +191,7 @@ func Projection(n int) (width, height int) {
 }
 
 // Observe takes a snapshot of the world.
-func (s *Server) Observe(w *ecosystem.World, niches int, stopped string) {
+func (s *Server) Observe(w *ecosystem.World, niches int, stopped string, triggers []string) {
 	cfg := w.Config()
 	orgs := w.Organisms()
 	width, height := Projection(cfg.Slots)
@@ -200,6 +201,7 @@ func (s *Server) Observe(w *ecosystem.World, niches int, stopped string) {
 		Stats:   w.Stats(),
 		Niches:  niches,
 		Stopped: stopped,
+		Freeze:  triggers,
 		Cells:   make([]Cell, len(orgs)),
 	}
 	byID := make(map[uint64]ecosystem.Organism, len(orgs))

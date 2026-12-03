@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -104,7 +105,7 @@ func TestRunWritesResults(t *testing.T) {
 	if strings.Count(progress.String(), "\n") != 4 || !strings.HasPrefix(progress.String(), "tick 10 ") {
 		t.Fatalf("progress:\n%s", progress.String())
 	}
-	if got := readSummary(t, dir); got != sum {
+	if got := readSummary(t, dir); !reflect.DeepEqual(got, sum) {
 		t.Fatalf("summary.json %+v != %+v", got, sum)
 	}
 

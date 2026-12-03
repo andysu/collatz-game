@@ -62,6 +62,8 @@ h2 { font-size: 1rem; margin-bottom: var(--s3); }
 }
 .status[data-state="live"]::before { background: var(--accent); }
 .status[data-state="paused"]::before { background: var(--warn); }
+.status[data-state="frozen"]::before { background: var(--warn); }
+.status[data-state="frozen"] { border-color: var(--warn); font-weight: 600; }
 .status[data-state="lost"]::before { background: var(--danger); }
 button {
   margin-left: auto;

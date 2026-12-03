@@ -106,9 +106,16 @@ func (m *metricsLog) write(w *ecosystem.World, niches int) error {
 	if m.written && s.Tick == m.prev.Tick {
 		return nil // this tick is already written
 	}
+	line := metricsLine(w, niches, m.prev)
+	m.prev, m.written = s, true
+	return m.enc.Encode(line)
+}
+
+// metricsLine is the metrics of w with the window since the state p.
+func metricsLine(w *ecosystem.World, niches int, p ecosystem.Stats) Metrics {
+	s := w.Stats()
 	c := countAlive(w)
-	p := m.prev
-	line := Metrics{
+	return Metrics{
 		Tick: s.Tick, Population: s.Population, Families: c.families, MaxGeneration: c.maxGeneration,
 		FoundersAlive: c.founders, ImmigrantsAlive: c.immigrants, SubmittersAlive: c.submitters,
 		AliveEnergy: s.AliveEnergy, Records: s.Records, Niches: niches, Candidates: s.Candidates,
@@ -126,8 +133,6 @@ func (m *metricsLog) write(w *ecosystem.World, niches int) error {
 			FailedBirths: s.FailedBirths - p.FailedBirths, AgeDeaths: s.AgeDeaths - p.AgeDeaths,
 		},
 	}
-	m.prev, m.written = s, true
-	return m.enc.Encode(line)
 }
 
 // Candidate is one line of candidates.jsonl: a new odd number whose standard

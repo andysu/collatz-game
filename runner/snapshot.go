@@ -26,6 +26,7 @@ var ErrSnapshot = errors.New("runner: cannot continue from the snapshot")
 const (
 	ReasonSchedule = "schedule" // every snapshot_every ticks
 	ReasonStop     = "stop"     // the run stopped
+	ReasonFreeze   = "freeze"   // the run froze
 )
 
 // SnapshotDir is the directory of snapshots inside a run directory; its
@@ -45,14 +46,23 @@ type SnapshotEntry struct {
 	MetricsTick    uint64           `json:"metrics_tick"` // tick of the last metrics.jsonl line
 	LedgerRecords  uint64           `json:"ledger_records"`
 	LedgerLastHash string           `json:"ledger_last_hash"`
-	Files          map[string]int64 `json:"files"` // sizes of the run files in bytes
+	Files          map[string]int64 `json:"files"`  // sizes of the run files in bytes
+	Freeze         FreezeState      `json:"freeze"` // state of the freeze triggers
 }
 
 // runConfigHash returns the hex SHA-256 of the JSON encoding of c without its
-// number of ticks, which a resumed run may change.
+// number of ticks and its freeze triggers, which a resumed run may change.
 func runConfigHash(c Config) string {
-	c.Ticks = 0
-	b, _ := json.Marshal(c) // a Config always encodes
+	// The fields of Config except ticks and freeze, in their order: the hash
+	// of a run made before the freeze section existed stays the same.
+	h := struct {
+		Ticks         uint64           `json:"ticks"`
+		MetricsEvery  uint64           `json:"metrics_every"`
+		SnapshotEvery uint64           `json:"snapshot_every"`
+		World         ecosystem.Config `json:"world"`
+		Evaluator     evaluator.Config `json:"evaluator"`
+	}{0, c.MetricsEvery, c.SnapshotEvery, c.World, c.Evaluator}
+	b, _ := json.Marshal(h) // a Config always encodes
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -90,7 +100,7 @@ func (r *runFiles) snapshot(w *ecosystem.World, reason string) error {
 	sum := sha256.Sum256(buf.Bytes())
 	e := SnapshotEntry{Tick: tick, Reason: reason, File: name, SHA256: hex.EncodeToString(sum[:]), StateHash: w.StateHash(),
 		ConfigHash: runConfigHash(r.cfg), MetricsTick: r.metrics.prev.Tick,
-		LedgerRecords: r.lf.Count(), LedgerLastHash: r.lf.LastHash(), Files: sizes}
+		LedgerRecords: r.lf.Count(), LedgerLastHash: r.lf.LastHash(), Files: sizes, Freeze: r.freeze}
 	line, _ := json.Marshal(e)
 	mf, err := os.OpenFile(filepath.Join(sdir, "manifest.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
 	if err != nil {
@@ -116,7 +126,10 @@ func writeAtomic(path string, data []byte) error {
 	if err != nil {
 		return fmt.Errorf("runner: %w", err)
 	}
-	_, err = tmp.Write(data)
+	err = tmp.Chmod(0o644) // CreateTemp makes files readable only by the owner
+	if err == nil {
+		_, err = tmp.Write(data)
+	}
 	if err == nil {
 		err = tmp.Sync()
 	}
