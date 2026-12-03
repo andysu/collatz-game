@@ -27,6 +27,7 @@ const (
 	ReasonSchedule = "schedule" // every snapshot_every ticks
 	ReasonStop     = "stop"     // the run stopped
 	ReasonFreeze   = "freeze"   // the run froze
+	ReasonBranch   = "branch"   // the snapshot a branch starts from, copied from its parent
 )
 
 // SnapshotDir is the directory of snapshots inside a run directory; its
@@ -93,7 +94,7 @@ func (r *runFiles) snapshot(w *ecosystem.World, reason string) error {
 	if err := os.MkdirAll(sdir, 0o755); err != nil {
 		return fmt.Errorf("runner: %w", err)
 	}
-	name := fmt.Sprintf("tick-%012d.json.gz", tick)
+	name := SnapshotFile(tick)
 	if err := writeAtomic(filepath.Join(sdir, name), buf.Bytes()); err != nil {
 		return err
 	}
@@ -119,6 +120,9 @@ func (r *runFiles) snapshot(w *ecosystem.World, reason string) error {
 	r.last = &e
 	return nil
 }
+
+// SnapshotFile is the name of the snapshot of a tick in the snapshot directory.
+func SnapshotFile(tick uint64) string { return fmt.Sprintf("tick-%012d.json.gz", tick) }
 
 // writeAtomic writes data to path through a synced temporary file.
 func writeAtomic(path string, data []byte) error {

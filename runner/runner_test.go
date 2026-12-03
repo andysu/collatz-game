@@ -491,39 +491,70 @@ func TestResumeRejects(t *testing.T) {
 	}
 }
 
-// After a crash the files may end exactly at a scheduled snapshot whose
-// metrics line was not written yet; such a run is not resumed, since the
-// metrics lines between them are lost.
+// Every scheduled snapshot has a metrics line at its tick. After a crash
+// whose files end exactly at such a snapshot the run is resumed with a
+// complete metrics series; a snapshot without that line (made before
+// branches) is refused.
 func TestResumeAfterCrash(t *testing.T) {
 	cfg := shortConfig()
 	cfg.Ticks, cfg.MetricsEvery, cfg.SnapshotEvery = 17, 10, 15
-	dir := filepath.Join(t.TempDir(), "run")
-	if _, err := Run(context.Background(), cfg, dir, Options{Now: fixed}); err != nil {
-		t.Fatal(err)
-	}
-	m, _ := ReadManifest(dir)
-	if len(m) != 2 || m[0].Tick != 15 || m[0].MetricsTick != 10 || m[1].MetricsTick != 17 {
-		t.Fatalf("manifest %+v", m)
-	}
-	if m[0].LedgerRecords != m[1].LedgerRecords {
-		t.Fatalf("records between the snapshots: %d, %d", m[0].LedgerRecords, m[1].LedgerRecords)
-	}
-	// The state of the disk had the process been killed after tick 15.
-	for name, size := range m[0].Files {
-		if err := os.Truncate(filepath.Join(dir, name), size); err != nil {
+	crash := func(name string) (string, []SnapshotEntry) {
+		dir := filepath.Join(t.TempDir(), name)
+		if _, err := Run(context.Background(), cfg, dir, Options{Now: fixed}); err != nil {
 			t.Fatal(err)
 		}
+		m, _ := ReadManifest(dir)
+		if len(m) != 2 || m[0].Tick != 15 || m[0].MetricsTick != 15 || m[1].MetricsTick != 17 || m[0].LedgerRecords != m[1].LedgerRecords {
+			t.Fatalf("manifest %+v", m)
+		}
+		// The state of the disk had the process been killed after tick 15.
+		for name, size := range m[0].Files {
+			if err := os.Truncate(filepath.Join(dir, name), size); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir, m
 	}
-	line, _ := json.Marshal(m[0])
-	os.WriteFile(filepath.Join(dir, SnapshotDir, "manifest.jsonl"), append(line, '\n'), 0o644)
-	_, err := Resume(context.Background(), dir, 5, Options{Now: fixed})
-	if !errors.Is(err, ErrSnapshot) || !strings.Contains(err.Error(), "metrics.jsonl ends at tick 10") {
-		t.Fatalf("resume after a crash: %v", err)
+	writeManifest := func(dir string, e SnapshotEntry) {
+		line, _ := json.Marshal(e)
+		os.WriteFile(filepath.Join(dir, SnapshotDir, "manifest.jsonl"), append(line, '\n'), 0o644)
+	}
+
+	dir, m := crash("crash")
+	writeManifest(dir, m[0])
+	s, err := Resume(context.Background(), dir, 5, Options{Now: fixed})
+	if err != nil || s.Stats.Tick != 20 {
+		t.Fatalf("resume after a crash: %v, %+v", err, s)
+	}
+	f, _ := os.Open(filepath.Join(dir, "metrics.jsonl"))
+	defer f.Close()
+	dec := json.NewDecoder(f)
+	var prev uint64
+	for {
+		var line Metrics
+		if err := dec.Decode(&line); err != nil {
+			break
+		}
+		if line.Tick-line.Window.Ticks != prev {
+			t.Fatalf("metrics line of tick %d has a window of %d ticks after tick %d", line.Tick, line.Window.Ticks, prev)
+		}
+		prev = line.Tick
+	}
+	if prev != 20 {
+		t.Fatalf("metrics end at tick %d", prev)
+	}
+
+	dir, m = crash("old")
+	m[0].MetricsTick = 10
+	writeManifest(dir, m[0])
+	if _, err := Resume(context.Background(), dir, 5, Options{Now: fixed}); !errors.Is(err, ErrSnapshot) ||
+		!strings.Contains(err.Error(), "metrics.jsonl ends at tick 10") {
+		t.Fatalf("resume without a metrics line at the snapshot: %v", err)
 	}
 }
 
-// A scheduled snapshot at the stop tick that precedes the stop metrics line
-// is followed by a stop snapshot, so the run can be resumed.
+// A scheduled snapshot at the stop tick, after its metrics line, makes the
+// stop snapshot unnecessary; the run can be resumed.
 func TestStopSnapshotAfterMetrics(t *testing.T) {
 	cfg := shortConfig()
 	cfg.Ticks, cfg.MetricsEvery, cfg.SnapshotEvery = 15, 10, 5
@@ -532,7 +563,7 @@ func TestStopSnapshotAfterMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, _ := ReadManifest(dir)
-	if len(m) != 4 || m[2].Tick != 15 || m[3].Tick != 15 || m[3].Reason != ReasonStop {
+	if len(m) != 3 || m[2].Tick != 15 || m[2].MetricsTick != 15 || m[0].MetricsTick != 5 {
 		t.Fatalf("manifest %+v", m)
 	}
 	if _, err := Resume(context.Background(), dir, 5, Options{Now: fixed}); err != nil {

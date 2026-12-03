@@ -3,6 +3,8 @@
 //	cal [-config file.json] [-ticks N] [-seed S] [-runs dir] [-every N]
 //	    [-serve 127.0.0.1:PORT [-tick-delay D]]
 //	cal -resume <run dir> [-ticks N] [-every N] [-serve ...]
+//	cal -branch <run dir>/snapshots/tick-T.json.gz [-config changes.json] [-reason text]
+//	    [-ticks N] [-runs dir] [-every N] [-serve ...]
 //	cal -archive-run <run dir>
 //	cal -print-config
 //
@@ -10,7 +12,10 @@
 // "freeze"): it writes a snapshot and freeze-<tick>.json and stops. A person
 // then decides: -resume continues a stopped or frozen run from its last
 // snapshot in the same directory for -ticks more ticks (default: the ticks of
-// its config.json); -archive-run marks it as finished in run.json.
+// its config.json); -branch starts a new run directory from any snapshot of a
+// run, with the parent's configuration changed by the values of -config, and
+// records the parent, the snapshot, the changes and -reason in branch.json;
+// -archive-run marks a run as finished in run.json.
 //
 // With -serve the web observer shows the running world at
 // http://127.0.0.1:PORT/; after the run it keeps serving the final state
@@ -81,6 +86,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	tickDelay := fs.Duration("tick-delay", 0, "pause after every tick (default 100ms with -serve, otherwise 0)")
 	resume := fs.String("resume", "", "continue the stopped run in this directory from its last snapshot")
 	archive := fs.String("archive-run", "", "mark the run in this directory as archived")
+	branch := fs.String("branch", "", "start a branch from this snapshot file of a run; -config holds the changed values")
+	reason := fs.String("reason", "", "why the branch is made (with -branch)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -104,6 +111,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "archived: %s at tick %d\n", *archive, st.Tick)
 		return exitOK
 	}
+	if flagSet(fs, "reason") && !flagSet(fs, "branch") {
+		fmt.Fprintf(stderr, "cal: -reason is used only with -branch\n")
+		return exitUsage
+	}
+	if flagSet(fs, "branch") {
+		if *branch == "" {
+			fmt.Fprintf(stderr, "cal: -branch needs a snapshot file\n")
+			return exitUsage
+		}
+		for _, name := range []string{"seed", "resume", "print-config"} {
+			if flagSet(fs, name) {
+				fmt.Fprintf(stderr, "cal: -%s cannot be used with -branch: put changed values into the -config file\n", name)
+				return exitUsage
+			}
+		}
+	}
 	if flagSet(fs, "resume") {
 		if *resume == "" {
 			fmt.Fprintf(stderr, "cal: -resume needs a run directory\n")
@@ -118,13 +141,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	cfg := runner.DefaultConfig
+	var parent string
+	if *branch != "" {
+		var err error
+		if parent, _, cfg, err = runner.ParentSnapshot(*branch); err != nil {
+			fmt.Fprintf(stderr, "cal: %v\n", err)
+			return exitUsage
+		}
+	}
 	if *configPath != "" {
 		f, err := os.Open(*configPath)
 		if err != nil {
 			fmt.Fprintf(stderr, "cal: %v\n", err)
 			return exitUsage
 		}
-		cfg, err = runner.LoadConfig(f)
+		cfg, err = runner.LoadConfigOver(cfg, f)
 		f.Close()
 		if err != nil {
 			fmt.Fprintf(stderr, "cal: %s: %v\n", *configPath, err)
@@ -196,13 +227,25 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "cal: %v\n", err)
 			return exitFailure
 		}
-		// Runs started in the same second get the suffixes -2, -3, ...
+		start := func(dir string) (runner.Summary, error) { return runner.Run(ctx, cfg, dir, opt) }
 		name := runner.DirName(cfg.World.Seed, time.Now())
+		if *branch != "" {
+			start = func(dir string) (runner.Summary, error) { return runner.Branch(ctx, *branch, cfg, dir, *reason, opt) }
+			name = runner.BranchDirName(parent, *branch, time.Now())
+		}
+		// Runs started in the same second get the suffixes -2, -3, ...
 		dir = filepath.Join(*runs, name)
-		sum, err = runner.Run(ctx, cfg, dir, opt)
+		sum, err = start(dir)
 		for i := 2; i <= 1000 && errors.Is(err, os.ErrExist) && sum.Stopped == ""; i++ {
 			dir = filepath.Join(*runs, fmt.Sprintf("%s-%d", name, i))
-			sum, err = runner.Run(ctx, cfg, dir, opt)
+			sum, err = start(dir)
+		}
+		if err != nil && sum.Stopped == "" && *branch != "" {
+			fmt.Fprintf(stderr, "cal: %v\n", err) // the branch directory is removed
+			if errors.Is(err, runner.ErrInvalidConfig) || errors.Is(err, runner.ErrSnapshot) {
+				return exitUsage
+			}
+			return exitFailure
 		}
 	}
 	if err != nil && sum.Stopped == "" {
@@ -226,7 +269,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "freeze: %s: %s\n", t.Name, t.Detail)
 		}
 		fmt.Fprintf(stdout, "report: %s\n", filepath.Join(dir, runner.FreezeFile(s.Tick)))
-		fmt.Fprintf(stdout, "decide: cal -resume %s, or cal -archive-run %s\n", dir, dir)
+		fmt.Fprintf(stdout, "decide: cal -resume %s, cal -branch %s, or cal -archive-run %s\n", dir,
+			filepath.Join(dir, runner.SnapshotDir, runner.SnapshotFile(s.Tick)), dir)
 	}
 	if obs != nil && err == nil && sum.Stopped != runner.StopInterrupted {
 		fmt.Fprintf(stdout, "observer keeps showing the final state; Ctrl+C to exit\n")

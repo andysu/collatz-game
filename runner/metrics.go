@@ -9,8 +9,8 @@ import (
 
 // Metrics is one line of metrics.jsonl: the state of the process at a tick
 // (HANDOFF.md, section 10). It is written at tick 0, every MetricsEvery
-// ticks and when the run stops, so that the course of a run can be followed
-// also when it sets no records.
+// ticks, at every snapshot and when the run stops, so that the course of a
+// run can be followed also when it sets no records.
 type Metrics struct {
 	Tick            uint64 `json:"tick"`
 	Population      int    `json:"population"`

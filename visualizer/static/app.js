@@ -267,7 +267,7 @@ function setStatus() {
   if (snap && snap.stopped === "frozen") {
     state = "frozen";
     const why = (snap.freeze || []).map((t) => freezeTrigger[t] || t).join(", ");
-    text = `FROZEN · тік ${fmt.format(snap.stats.tick)} · ${why}. Рішення: продовжити (-resume) або архів (-archive-run)`;
+    text = `FROZEN · тік ${fmt.format(snap.stats.tick)} · ${why}. Рішення: продовжити (-resume), гілка (-branch) або архів (-archive-run)`;
   } else if (snap && snap.stopped) {
     state = "stopped";
     text = `Запуск завершено (${stopReason[snap.stopped] || snap.stopped}) · тік ${fmt.format(snap.stats.tick)}`;

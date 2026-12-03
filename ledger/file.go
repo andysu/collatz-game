@@ -1,6 +1,8 @@
 package ledger
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -209,4 +211,54 @@ func (lf *File) writeHead(last *Record) error {
 	}
 	defer dir.Close()
 	return dir.Sync()
+}
+
+// CopyPrefix copies the first n records of the ledger at src to a new ledger
+// at dst with its head anchor. lastHash must be the hash of record n ("" for
+// n = 0). src is only read; dst must not exist.
+func CopyPrefix(src, dst string, n uint64, lastHash string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	var prefix []byte
+	r := bufio.NewReader(in)
+	for i := uint64(0); i < n; i++ {
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			return fmt.Errorf("%w: %s has fewer than %d records", ErrAnchorMismatch, src, n)
+		}
+		prefix = append(prefix, line...)
+	}
+	recs, err := ReadAll(bytes.NewReader(prefix))
+	if err != nil {
+		return err
+	}
+	h := Head{Count: n}
+	if n > 0 {
+		h.LastHash = recs[n-1].Hash
+	}
+	if uint64(len(recs)) != n || h.LastHash != lastHash {
+		return fmt.Errorf("%w: record %d of %s is not the expected one", ErrAnchorMismatch, n, src)
+	}
+	head, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(prefix)
+	if err == nil {
+		err = out.Sync()
+	}
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.WriteFile(HeadPath(dst), append(head, '\n'), 0o644)
+	}
+	return err
 }

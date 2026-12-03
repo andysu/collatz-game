@@ -184,3 +184,38 @@ func TestFileCrashRecovery(t *testing.T) {
 		t.Fatalf("two unanchored records: error = %v", err)
 	}
 }
+
+func TestCopyPrefix(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "ledger.jsonl")
+	recs := knownRecords()
+	lf := openAppend(t, src, recs[:4])
+	lf.Close()
+	_, stored, err := OpenFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "copy.jsonl")
+	if err := CopyPrefix(src, dst, 2, stored[1].Hash); err != nil {
+		t.Fatal(err)
+	}
+	lf, got, err := OpenFile(dst)
+	if err != nil || len(got) != 2 || lf.LastHash() != stored[1].Hash {
+		t.Fatalf("copy: %d records, %v", len(got), err)
+	}
+	lf.Close()
+	if err := CopyPrefix(src, filepath.Join(dir, "empty.jsonl"), 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		n    uint64
+		hash string
+	}{"wrong hash": {2, stored[2].Hash}, "too many": {5, ""}} {
+		if err := CopyPrefix(src, filepath.Join(dir, name), c.n, c.hash); !errors.Is(err, ErrAnchorMismatch) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := CopyPrefix(src, dst, 1, stored[0].Hash); err == nil {
+		t.Error("overwrote an existing ledger")
+	}
+}

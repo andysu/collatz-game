@@ -161,6 +161,55 @@ func TestFreezeAndArchive(t *testing.T) {
 	}
 }
 
+// -branch starts a new run directory from a snapshot of a run with changed
+// values and records them in branch.json.
+func TestBranch(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "cal.json")
+	os.WriteFile(cfgPath, []byte(`{"snapshot_every": 10, "world": {"slots": 100, "initial_population": 30, "min_population": 10}}`), 0o644)
+	runs := filepath.Join(dir, "runs")
+	if code, _, errOut := call(t, "-config", cfgPath, "-ticks", "30", "-seed", "9", "-runs", runs, "-every", "0"); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	entries, _ := os.ReadDir(runs)
+	parent := filepath.Join(runs, entries[0].Name())
+	snap := filepath.Join(parent, "snapshots", "tick-000000000010.json.gz")
+	changes := filepath.Join(dir, "changes.json")
+	os.WriteFile(changes, []byte(`{"world": {"max_age": 5}}`), 0o644)
+	code, out, errOut := call(t, "-branch", snap, "-config", changes, "-reason", "shorter lives", "-ticks", "5", "-runs", runs, "-every", "0")
+	if code != 0 || !strings.Contains(out, "stopped: ticks after 15 ticks") || !strings.Contains(out, entries[0].Name()+"-b10-") {
+		t.Fatalf("exit %d:\n%s%s", code, out, errOut)
+	}
+	entries, _ = os.ReadDir(runs)
+	if len(entries) != 2 {
+		t.Fatalf("run directories %v", entries)
+	}
+	var info runner.BranchInfo
+	b, _ := os.ReadFile(filepath.Join(runs, entries[1].Name(), "branch.json"))
+	if err := json.Unmarshal(b, &info); err != nil || info.Reason != "shorter lives" || len(info.Changes) != 1 ||
+		info.Changes[0].Path != "world.max_age" || info.Tick != 10 {
+		t.Fatalf("branch.json %+v, %v", info, err)
+	}
+	for name, args := range map[string][]string{
+		"seed":           {"-branch", snap, "-seed", "3"},
+		"resume":         {"-branch", snap, "-resume", parent},
+		"reason alone":   {"-reason", "x", "-runs", runs},
+		"empty":          {"-branch", "", "-runs", runs},
+		"not a snapshot": {"-branch", cfgPath, "-runs", runs},
+		"bad change":     {"-branch", snap, "-config", cfgPath, "-runs", runs},
+	} {
+		if name == "bad change" {
+			os.WriteFile(cfgPath, []byte(`{"world": {"slots": 99}}`), 0o644)
+		}
+		if code, _, errOut := call(t, args...); code != 2 || errOut == "" {
+			t.Errorf("%s: exit %d, stderr %q", name, code, errOut)
+		}
+	}
+	if entries, _ := os.ReadDir(runs); len(entries) != 2 {
+		t.Fatalf("refused branches left directories: %v", entries)
+	}
+}
+
 // Runs started in the same second get distinct directories.
 func TestSameSecondRuns(t *testing.T) {
 	runs := t.TempDir()

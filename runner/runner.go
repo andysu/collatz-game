@@ -7,16 +7,18 @@
 //	config.json      effective configuration (defaults plus the file)
 //	ledger.jsonl     discovery ledger, with its head anchor ledger.jsonl.head
 //	events.jsonl     population event log
-//	metrics.jsonl    state of the process at tick 0, every metrics_every ticks and at the stop
+//	metrics.jsonl    state of the process at tick 0, every metrics_every ticks, at snapshots and at the stop
 //	candidates.jsonl new numbers that did not descend within the evaluator budget
 //	genomes.jsonl    every distinct genome of the run, written when first seen
 //	rewards.jsonl    every paid task answer: pool shares and P1 certificates
 //	summary.json     final counters
+//	branch.json      of a branch: parent, snapshot, changed configuration, reason
 //	run.json         status: running, frozen, stopped or archived
 //	freeze-<tick>.json  report of a freeze (FreezeConfig), for analysis
 //	snapshots/       world snapshots (tick-<tick>.json.gz) every snapshot_every
 //	                 ticks and at the stop, listed in manifest.jsonl with the
-//	                 sizes of the files above; Resume continues from the last
+//	                 sizes of the files above; Resume continues from the last,
+//	                 Branch starts a new run directory from any of them
 package runner
 
 import (
@@ -78,7 +80,13 @@ func (c Config) Validate() error {
 // LoadConfig reads a JSON configuration over DefaultConfig. Unknown fields,
 // trailing data and invalid values are rejected.
 func LoadConfig(r io.Reader) (Config, error) {
-	c := DefaultConfig
+	return LoadConfigOver(DefaultConfig, r)
+}
+
+// LoadConfigOver reads a JSON configuration over base, e.g. the changes of a
+// branch over the configuration of its parent.
+func LoadConfigOver(base Config, r io.Reader) (Config, error) {
+	c := base
 	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
@@ -194,17 +202,27 @@ func Resume(ctx context.Context, dir string, ticks uint64, opt Options) (Summary
 	if runConfigHash(cfg) != snap.ConfigHash {
 		return sum, fmt.Errorf("%w: config.json differs from the configuration of the snapshot; change the configuration in a new branch", ErrSnapshot)
 	}
-	if snap.MetricsTick != snap.Tick {
-		// The run did not stop at this snapshot (e.g. it crashed): the metrics
-		// lines between them are lost.
-		return sum, fmt.Errorf("%w: metrics.jsonl ends at tick %d, the snapshot is of tick %d; continue from it in a new branch",
-			ErrSnapshot, snap.MetricsTick, snap.Tick)
-	}
 	if ticks > 0 {
 		cfg.Ticks = ticks
 	}
 	if err := cfg.Validate(); err != nil {
 		return sum, err
+	}
+	// A branch that stopped before its first snapshot still has only the
+	// parent's snapshot, taken with the parent's world configuration.
+	return continueRun(ctx, dir, cfg, snap, snap.Reason == ReasonBranch, opt)
+}
+
+// continueRun continues the run in dir from its snapshot snap, whose entry is
+// the last of the manifest. With reconfigure the world takes the world
+// configuration of cfg (a branch); otherwise it must be the snapshot's.
+func continueRun(ctx context.Context, dir string, cfg Config, snap SnapshotEntry, reconfigure bool, opt Options) (Summary, error) {
+	sum := Summary{Dir: dir}
+	if snap.MetricsTick != snap.Tick {
+		// A snapshot taken without a metrics line at its tick (by a version
+		// before branches): the metrics lines between them are unknown.
+		return sum, fmt.Errorf("%w: metrics.jsonl ends at tick %d, the snapshot is of tick %d",
+			ErrSnapshot, snap.MetricsTick, snap.Tick)
 	}
 	r, err := open(cfg, dir, opt, true)
 	if err != nil {
@@ -219,7 +237,12 @@ func Resume(ctx context.Context, dir string, ticks uint64, opt Options) (Summary
 		return sum, err
 	}
 	if ecosystem.ConfigHash(w.Config()) != ecosystem.ConfigHash(cfg.World) {
-		return sum, fmt.Errorf("%w: the snapshot was taken with another world configuration than config.json", ErrSnapshot)
+		if !reconfigure {
+			return sum, fmt.Errorf("%w: the snapshot was taken with another world configuration than config.json", ErrSnapshot)
+		}
+		if err := w.Reconfigure(cfg.World); err != nil {
+			return sum, fmt.Errorf("%w: world: %w", ErrInvalidConfig, err)
+		}
 	}
 	if w.Stats().Population == 0 {
 		return sum, fmt.Errorf("%w: the population is extinct", ErrSnapshot)
@@ -229,6 +252,8 @@ func Resume(ctx context.Context, dir string, ticks uint64, opt Options) (Summary
 	}
 	r.metrics.prev, r.metrics.written = w.Stats(), true // the stop line of the snapshot tick is written
 	r.last, r.freeze = &snap, snap.Freeze
+	// Levels opened or closed by a change of rules are not progress.
+	r.freeze.Progress = progressOf(w.Stats())
 	return r.run(ctx, w, opt)
 }
 
@@ -332,6 +357,12 @@ func (r *runFiles) run(ctx context.Context, w *ecosystem.World, opt Options) (Su
 		// resumed from it continues them exactly.
 		fired := r.freeze.check(cfg.Freeze, observe(w))
 		if cfg.SnapshotEvery > 0 && s.Tick%cfg.SnapshotEvery == 0 && len(fired) == 0 {
+			// A metrics line at the snapshot tick: a run continued from the
+			// snapshot (resumed or branched) starts its window there.
+			if err := r.metrics.write(w, r.ev.Niches()); err != nil {
+				fail(fmt.Errorf("runner: metrics: %w", err))
+				break
+			}
 			if err := r.snapshot(w, ReasonSchedule); err != nil {
 				fail(err)
 				break
