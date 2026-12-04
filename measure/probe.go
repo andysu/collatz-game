@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 
 	"github.com/andysu/collatz-game/ecosystem"
+	"github.com/andysu/collatz-game/genome"
 	"github.com/andysu/collatz-game/tasks"
 	"github.com/andysu/collatz-game/vm"
 )
@@ -22,7 +23,7 @@ type Behavior struct {
 	Requests   uint64   // TASK requests, refused ones included
 	SubmitBits int      // the largest bit length of a submitted number; 0 without submissions
 	FuelShare  float64  // fuel used / fuel available over all runs
-	Length     int      // instructions
+	Length     int      // instructions (format 1) or AST nodes (format 2)
 }
 
 // Probe runs a genome ProbeRuns times from a fresh VM state, as Measure does
@@ -30,7 +31,7 @@ type Behavior struct {
 // behavior. It depends only on the genome, its hash and cfg. TASK requests
 // are counted by the family and level the genome asks for, also when they
 // are refused (a level above 1, a disabled family).
-func Probe(cfg ecosystem.Config, code []vm.Instr, hash string, seed uint64) Behavior {
+func Probe(cfg ecosystem.Config, g genome.Genome, hash string, seed uint64) Behavior {
 	opt := Options{Set: tasks.SetValidation, Seed: seed, PerLevel: MaxPerLevel, Levels: 1, Runs: ProbeRuns}
 	e := &env{cfg: cfg, opt: opt, energy: big.NewInt(cfg.InitialEnergy), res: counts{cells: map[cellKey]cellCounts{}},
 		seen: map[string]bool{}, requests: map[[2]int]uint64{}}
@@ -44,11 +45,11 @@ func Probe(cfg ecosystem.Config, code []vm.Instr, hash string, seed uint64) Beha
 	st := vm.NewState(cfg.VM)
 	h := sha256.Sum256([]byte(hash))
 	rseed := binary.LittleEndian.Uint64(h[:8])
-	b := Behavior{Length: len(code)}
+	b := Behavior{Length: g.Len()}
 	var fuel uint64
 	for range ProbeRuns {
 		e.calls, e.open = 0, nil
-		r := vm.RunEnv(code, limits, cfg.Costs, st, rand.New(rand.NewPCG(rseed, st.Age)), e)
+		r := g.Run(limits, cfg.Costs, st, rand.New(rand.NewPCG(rseed, st.Age)), e)
 		fuel += r.FuelUsed
 		for _, n := range r.Submissions {
 			b.SubmitBits = max(b.SubmitBits, n.BitLen())

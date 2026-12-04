@@ -83,7 +83,7 @@ func Measure(ctx context.Context, snapshot string, opt MeasureOptions) (MeasureR
 			if !ok {
 				i = len(genomes)
 				index[o.GenomeHash] = i
-				genomes = append(genomes, measure.Genome{Hash: o.GenomeHash, Code: o.Genome.Code})
+				genomes = append(genomes, measure.Genome{Hash: o.GenomeHash, Genome: o.Genome})
 			}
 			genomes[i].Organisms++
 		}
@@ -155,7 +155,7 @@ func archivedGenomes(dir string, tick uint64) ([]measure.Genome, error) {
 		if err != nil {
 			return nil, fmt.Errorf("runner: archive entry %d: %w", a.Seq, err)
 		}
-		out = append(out, measure.Genome{Hash: a.Hash, Code: g.Code, Organisms: 1})
+		out = append(out, measure.Genome{Hash: a.Hash, Genome: g, Organisms: 1})
 	}
 	return out, nil
 }

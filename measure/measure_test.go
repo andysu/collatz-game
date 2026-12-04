@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/andysu/collatz-game/ecosystem"
+	"github.com/andysu/collatz-game/genome"
 	"github.com/andysu/collatz-game/tasks"
 	"github.com/andysu/collatz-game/vm"
 )
@@ -42,8 +43,8 @@ var guesser = []vm.Instr{
 var halt = []vm.Instr{{Op: vm.HALT}}
 
 func genomes() []Genome {
-	return []Genome{{Hash: "solver", Code: c1Solver, Organisms: 3}, {Hash: "guesser", Code: guesser, Organisms: 1},
-		{Hash: "idle", Code: halt, Organisms: 4}}
+	return []Genome{{Hash: "solver", Genome: genome.Genome{Code: c1Solver}, Organisms: 3}, {Hash: "guesser", Genome: genome.Genome{Code: guesser}, Organisms: 1},
+		{Hash: "idle", Genome: genome.Genome{Code: halt}, Organisms: 4}}
 }
 
 func cell(t *testing.T, r Report, family string, level int) Cell {
@@ -148,7 +149,7 @@ func TestMeasureCountsOnce(t *testing.T) {
 		{Op: vm.JMP, Imm: 2},
 		{Op: vm.HALT}, // 11
 	}
-	r, err := Measure(context.Background(), cfg, []Genome{{Hash: "p1", Code: repeater, Organisms: 1}},
+	r, err := Measure(context.Background(), cfg, []Genome{{Hash: "p1", Genome: genome.Genome{Code: repeater}, Organisms: 1}},
 		Options{Set: tasks.SetHidden, Seed: 1, PerLevel: 16, Levels: 1, Runs: 8})
 	if err != nil {
 		t.Fatal(err)

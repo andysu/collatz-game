@@ -103,6 +103,9 @@ func LoadConfigOver(base Config, r io.Reader) (Config, error) {
 	if _, err := dec.Token(); err != io.EOF {
 		return Config{}, fmt.Errorf("%w: data after the configuration object", ErrInvalidConfig)
 	}
+	if c.World.Genome.Format == 1 {
+		c.World.Genome.Format = 0 // the same world, the same configuration hash
+	}
 	if err := c.Validate(); err != nil {
 		return Config{}, err
 	}

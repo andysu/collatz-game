@@ -559,8 +559,12 @@ func runArchive(fs *flag.FlagSet, dir, show string, stdout, stderr io.Writer) in
 		}
 		fmt.Fprintf(stdout, "genome %s\narchived at tick %d: %s; organism %d (born %d, generation %d), parent %s, founder %d\n",
 			e.Hash, e.Tick, e.Reason, e.Organism, e.Born, e.Generation, parent, e.Founder)
-		fmt.Fprintf(stdout, "behavior: family %q level %d, submissions up to %d bits, fuel %.1f%%, %d instructions; cell %v\n",
-			d.Family, d.Level, d.SubmitBits, 100*d.FuelShare, d.Length, e.Cell)
+		unit := "instructions"
+		if g.Format() == 2 {
+			unit = "nodes"
+		}
+		fmt.Fprintf(stdout, "behavior: family %q level %d, submissions up to %d bits, fuel %.1f%%, %d %s; cell %v\n",
+			d.Family, d.Level, d.SubmitBits, 100*d.FuelShare, d.Length, unit, e.Cell)
 		fmt.Fprintf(stdout, "quality: %d correct answers, income %d, %d records\n\n%s", e.Quality.Correct, e.Quality.Income, e.Quality.Records, g)
 		return exitOK
 	}

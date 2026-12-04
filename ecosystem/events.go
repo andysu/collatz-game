@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 
+	"github.com/andysu/collatz-game/dsl"
 	"github.com/andysu/collatz-game/genome"
 	"github.com/andysu/collatz-game/ledger"
 )
@@ -12,12 +13,15 @@ import (
 const (
 	EventFound     = "found"     // founder placed at tick 0
 	EventImmigrate = "immigrate" // random founder added to keep MinPopulation (tests only)
-	EventBirth     = "birth"     // child born; Mutations lists the applied mutations (none for an exact copy)
-	EventDeath     = "death"     // organism died; Cause says why
-	EventRecord    = "record"    // organism set a niche record (also in the discovery ledger)
-	EventCandidate = "candidate" // new number did not descend within the evaluator budget; Number holds it
-	EventReward    = "reward"    // pool share paid for a correct answer; Task and Reward describe it
-	EventLevel     = "level"     // a family opened its next level; Task names it (Organism is 0)
+	EventBirth     = "birth"     // child born; Mutations (format 1) or ModuleMutations (format 2) list the applied mutations (none for an exact copy)
+	// EventBirthFailed: format 2, every mutation attempt of a birth broke a
+	// limit; Organism is the parent, Cause the last reason, the price is paid.
+	EventBirthFailed = "birth_failed"
+	EventDeath       = "death"     // organism died; Cause says why
+	EventRecord      = "record"    // organism set a niche record (also in the discovery ledger)
+	EventCandidate   = "candidate" // new number did not descend within the evaluator budget; Number holds it
+	EventReward      = "reward"    // pool share paid for a correct answer; Task and Reward describe it
+	EventLevel       = "level"     // a family opened its next level; Task names it (Organism is 0)
 	// EventCertificate: a new certificate of a discovery family (P1) was
 	// archived; Task holds the instance and the certificate. It comes before
 	// the reward event of the certificate, also when certificate_reward is 0.
@@ -45,11 +49,15 @@ type Event struct {
 	Age        uint64            `json:"age,omitempty"`
 	Cause      string            `json:"cause,omitempty"`
 	Mutations  []genome.Mutation `json:"mutations,omitempty"`
-	Record     *RecordRef        `json:"record,omitempty"`
-	Number     string            `json:"number,omitempty"` // decimal, for EventCandidate
-	Life       *Life             `json:"life,omitempty"`   // summary of the life, for EventDeath
-	Task       *TaskRef          `json:"task,omitempty"`   // for EventReward, EventLevel and EventCertificate
-	Reward     int64             `json:"reward,omitempty"` // for EventReward
+	// ModuleMutations and Attempts describe a format 2 birth: the mutations
+	// and the number of mutation attempts (also of a failed birth).
+	ModuleMutations []dsl.Mutation `json:"module_mutations,omitempty"`
+	Attempts        int            `json:"attempts,omitempty"`
+	Record          *RecordRef     `json:"record,omitempty"`
+	Number          string         `json:"number,omitempty"` // decimal, for EventCandidate
+	Life            *Life          `json:"life,omitempty"`   // summary of the life, for EventDeath
+	Task            *TaskRef       `json:"task,omitempty"`   // for EventReward, EventLevel and EventCertificate
+	Reward          int64          `json:"reward,omitempty"` // for EventReward
 
 	// Genome is the new organism's genome in found, immigrate and birth
 	// events, for genome archives. It is not written to the event log.

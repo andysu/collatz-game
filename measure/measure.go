@@ -21,6 +21,7 @@ import (
 	"sync"
 
 	"github.com/andysu/collatz-game/ecosystem"
+	"github.com/andysu/collatz-game/genome"
 	"github.com/andysu/collatz-game/tasks"
 	"github.com/andysu/collatz-game/vm"
 )
@@ -46,7 +47,7 @@ const (
 // Genome is a genome to measure.
 type Genome struct {
 	Hash      string
-	Code      []vm.Instr
+	Genome    genome.Genome
 	Organisms int // living organisms with it
 }
 
@@ -220,7 +221,7 @@ func run(cfg ecosystem.Config, g Genome, fams []tasks.Family, opt Options) count
 	seed := binary.LittleEndian.Uint64(h[:8])
 	for range opt.Runs {
 		e.calls, e.open = 0, nil
-		vm.RunEnv(g.Code, limits, cfg.Costs, st, rand.New(rand.NewPCG(seed, st.Age)), e)
+		g.Genome.Run(limits, cfg.Costs, st, rand.New(rand.NewPCG(seed, st.Age)), e)
 	}
 	return e.res
 }

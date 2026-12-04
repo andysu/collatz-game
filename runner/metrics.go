@@ -29,6 +29,10 @@ type Metrics struct {
 
 	Tasks ecosystem.TaskStats `json:"tasks"` // per family since the start of the run, with the open level
 
+	// Mutations: format 2 only, since the start of the run. The share of
+	// retries is retries/attempts, of failed births invalid/(births+invalid).
+	Mutations *ecosystem.MutationStats `json:"mutations,omitempty"`
+
 	Window Window `json:"window"`
 }
 
@@ -61,6 +65,8 @@ type Window struct {
 	AgeDeaths    uint64 `json:"age_deaths"`    // deaths at max_age; the rest ran out of energy
 
 	Tasks ecosystem.TaskStats `json:"tasks"` // per family in the window; level is the open level at the end
+
+	Mutations *ecosystem.MutationStats `json:"mutations,omitempty"` // format 2 only
 }
 
 // The change of alive_energy between two lines is exactly
@@ -120,6 +126,7 @@ func metricsLine(w *ecosystem.World, niches int, p ecosystem.Stats) Metrics {
 		FoundersAlive: c.founders, ImmigrantsAlive: c.immigrants, SubmittersAlive: c.submitters,
 		AliveEnergy: s.AliveEnergy, Records: s.Records, Niches: niches, Candidates: s.Candidates,
 		MaxSubmitBits: s.MaxSubmitBits, TicksSinceRecord: s.Tick - s.LastRecordTick, Tasks: s.Tasks,
+		Mutations: s.Mutations,
 		Window: Window{
 			Ticks: s.Tick - p.Tick, Births: s.Births - p.Births, Deaths: s.Deaths - p.Deaths,
 			Immigrants: s.Immigrants - p.Immigrants, Submissions: s.Submissions - p.Submissions,
@@ -131,6 +138,7 @@ func metricsLine(w *ecosystem.World, niches int, p ecosystem.Stats) Metrics {
 			VerifyCosts: s.VerifyCosts - p.VerifyCosts, RequestCosts: s.RequestCosts - p.RequestCosts,
 			ReproductionCosts: s.ReproductionCosts - p.ReproductionCosts, Tasks: s.Tasks.Sub(p.Tasks),
 			FailedBirths: s.FailedBirths - p.FailedBirths, AgeDeaths: s.AgeDeaths - p.AgeDeaths,
+			Mutations: s.Mutations.Sub(p.Mutations),
 		},
 	}
 }
@@ -177,11 +185,11 @@ type genomeLog struct {
 }
 
 func (g *genomeLog) Emit(e ecosystem.Event) error {
-	if len(e.Genome.Code) == 0 || g.seen[e.GenomeHash] {
+	if e.Genome.Len() == 0 || g.seen[e.GenomeHash] {
 		return nil
 	}
 	g.seen[e.GenomeHash] = true
-	return g.enc.Encode(GenomeEntry{Tick: e.Tick, Hash: e.GenomeHash, Length: len(e.Genome.Code), Code: hex.EncodeToString(e.Genome.Encode())})
+	return g.enc.Encode(GenomeEntry{Tick: e.Tick, Hash: e.GenomeHash, Length: e.Genome.Len(), Code: hex.EncodeToString(e.Genome.Encode())})
 }
 
 // Reward is one line of rewards.jsonl: a correct task answer paid from the

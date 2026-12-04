@@ -33,8 +33,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"math/rand/v2"
+	"slices"
 	"sort"
 
 	"github.com/andysu/collatz-game/evaluator"
@@ -115,7 +117,7 @@ const (
 func (c Config) fitsMemory() bool {
 	slots := uint64(c.Slots)
 	mem := slots * uint64(max(c.VM.MemSize, 0))
-	return slots*uint64(max(c.Genome.MaxLen, 0)) <= 1<<25 && mem <= 1<<22 && mem*uint64(c.VM.MaxBits) <= 1<<33
+	return slots*uint64(max(c.Genome.MaxSize(), 0)) <= 1<<25 && mem <= 1<<22 && mem*uint64(c.VM.MaxBits) <= 1<<33
 }
 
 // Validate checks the configuration.
@@ -158,8 +160,20 @@ func (c Config) Validate() error {
 		return err
 	}
 	// The parent pays the price and keeps at least 1, the child gets at least 1.
-	if c.BirthCost+c.CopyCost*int64(c.Genome.MaxLen) > c.ReproduceThreshold-2 {
-		return bad("birth_cost + copy_cost * genome.max_len must be at most reproduce_threshold - 2")
+	if c.BirthCost+c.CopyCost*int64(c.Genome.MaxSize()) > c.ReproduceThreshold-2 {
+		return bad("birth_cost + copy_cost * the largest genome length (genome.max_len; 1024 nodes for format 2) must be at most reproduce_threshold - 2")
+	}
+	if c.Genome.Version() == 2 {
+		switch v := c.VM; {
+		case v.MaxDepth < 0 || v.MaxDepth > 1<<10:
+			return bad("vm.max_depth must be in [0, 2^10] (0: 64)")
+		case v.MaxVecLen != 0 && (v.MaxVecLen < 3 || v.MaxVecLen > 1<<16):
+			return bad("vm.max_vec_len must be 0 (1024) or in [3, 2^16]: task gives a Vec of 3")
+		case v.HeapWords != 0 && (v.HeapWords < 3 || v.HeapWords > 1<<26):
+			return bad("vm.heap_words must be 0 (65536) or in [3, 2^26]: a task Vec takes 3 words")
+		}
+	} else if c.VM.MaxDepth != 0 || c.VM.MaxVecLen != 0 || c.VM.HeapWords != 0 {
+		return bad("vm.max_depth, vm.max_vec_len and vm.heap_words are limits of genome format 2")
 	}
 	return nil
 }
@@ -181,6 +195,7 @@ type Organism struct {
 	Submitted  uint64 // submissions evaluated for this organism
 	Earned     int64  // rewards received over the life
 	Children   uint64 // births given
+	Failed     uint64 // format 2: births that failed after all mutation attempts
 	Immigrant  bool   // founder added by immigration, not at tick 0
 	Genome     genome.Genome
 	GenomeHash string
@@ -217,6 +232,8 @@ type Stats struct {
 	FailedBirths uint64 `json:"failed_births"` // births at the threshold prevented by a full population
 	AgeDeaths    uint64 `json:"age_deaths"`    // deaths at MaxAge; the rest of Deaths ran out of energy
 
+	Mutations *MutationStats `json:"mutations,omitempty"` // format 2 only
+
 	Tasks TaskStats `json:"tasks"` // per family
 
 	Submissions    uint64 `json:"submissions"`      // submissions evaluated (charged)
@@ -224,6 +241,49 @@ type Stats struct {
 	Candidates     uint64 `json:"candidates"`       // new numbers that did not descend within the evaluator budget
 	MaxSubmitBits  int    `json:"max_submit_bits"`  // largest bit length of an evaluated odd number
 	LastRecordTick uint64 `json:"last_record_tick"` // 0 if no record yet
+}
+
+// MutationStats counts the genetic operators of a format 2 world (ARCH
+// 11.7, items 3 and 5).
+type MutationStats struct {
+	Kinds    map[string]uint64 `json:"kinds"`    // applied mutations by kind
+	Classes  [4]uint64         `json:"classes"`  // applied mutations by class 1–4
+	Attempts uint64            `json:"attempts"` // mutation attempts of births
+	Retries  uint64            `json:"retries"`  // attempts after a failed one
+	Invalid  uint64            `json:"invalid"`  // births failed after all attempts (ARCH 17.1, item 7)
+}
+
+// Sub returns m − p (p may be nil: zero); nil if m is nil.
+func (m *MutationStats) Sub(p *MutationStats) *MutationStats {
+	if m == nil {
+		return nil
+	}
+	d := m.clone()
+	if p == nil {
+		return d
+	}
+	for k, v := range p.Kinds {
+		if d.Kinds[k] -= v; d.Kinds[k] == 0 {
+			delete(d.Kinds, k)
+		}
+	}
+	for i := range d.Classes {
+		d.Classes[i] -= p.Classes[i]
+	}
+	d.Attempts, d.Retries, d.Invalid = m.Attempts-p.Attempts, m.Retries-p.Retries, m.Invalid-p.Invalid
+	return d
+}
+
+func (m *MutationStats) clone() *MutationStats {
+	if m == nil {
+		return nil
+	}
+	c := *m
+	c.Kinds = maps.Clone(m.Kinds)
+	if c.Kinds == nil {
+		c.Kinds = map[string]uint64{}
+	}
+	return &c
 }
 
 // World is the simulation state. It is not safe for concurrent use.
@@ -237,9 +297,11 @@ type World struct {
 	free   []int       // free slots; the order is part of the state
 	alive  []*Organism // sorted by ID
 	nextID uint64
-	stats  Stats
-	seen   *seenSet
-	levels [tasks.NumIDs]levelState
+	// nextModule is the counter of module ids of format 2 (ARCH 11.6, item 6).
+	nextModule uint64
+	stats      Stats
+	seen       *seenSet
+	levels     [tasks.NumIDs]levelState
 	// answered holds the most recent paid task instances; certified the
 	// archive of P1 classes.
 	answered  answeredSet
@@ -269,7 +331,9 @@ func New(cfg Config, eval *evaluator.Evaluator, events EventSink) (*World, error
 		rng:    rand.New(pcg),
 		slots:  make([]*Organism, cfg.Slots),
 		nextID: 1,
-		seen:   newSeenSet(cfg.SeenCapacity),
+
+		nextModule: 1,
+		seen:       newSeenSet(cfg.SeenCapacity),
 
 		answered: newAnsweredSet(cfg.Tasks.AnsweredCapacity),
 	}
@@ -277,6 +341,9 @@ func New(cfg Config, eval *evaluator.Evaluator, events EventSink) (*World, error
 		if cfg.Tasks.Weights.Of(id) > 0 {
 			w.levels[id].open = 1
 		}
+	}
+	if cfg.Genome.Version() == 2 {
+		w.stats.Mutations = &MutationStats{Kinds: map[string]uint64{}}
 	}
 	for _, c := range w.rng.Perm(len(w.slots))[:cfg.InitialPopulation] {
 		if err := w.found(c, EventFound); err != nil {
@@ -295,7 +362,13 @@ func New(cfg Config, eval *evaluator.Evaluator, events EventSink) (*World, error
 // found places a random founder with InitialEnergy on the free slot c (not
 // in the free list) and emits kind (EventFound or EventImmigrate).
 func (w *World) found(c int, kind string) error {
-	o := w.newOrganism(genome.Random(w.cfg.Genome, w.rng), w.cfg.InitialEnergy, c, w.rng.Uint64(), nil)
+	var g genome.Genome
+	if w.cfg.Genome.Version() == 2 {
+		g, w.nextModule = genome.RandomV2(w.cfg.Genome, w.rng, w.nextModule)
+	} else {
+		g = genome.Random(w.cfg.Genome, w.rng)
+	}
+	o := w.newOrganism(g, w.cfg.InitialEnergy, c, w.rng.Uint64(), nil)
 	if kind == EventFound {
 		w.stats.InitialEnergy += o.Energy
 	} else {
@@ -468,14 +541,14 @@ func (w *World) Step() (err error) {
 func (w *World) run(o *Organism) ([]*big.Int, *taskEnv) {
 	s := &w.stats
 	env := &taskEnv{w: w, o: o, energy: big.NewInt(o.Energy)}
-	w.charge(o, w.cfg.Upkeep+w.cfg.GenomeUpkeep*int64(len(o.Genome.Code)), &s.UpkeepCosts)
+	w.charge(o, w.cfg.Upkeep+w.cfg.GenomeUpkeep*int64(o.Genome.Len()), &s.UpkeepCosts)
 	w.charge(o, (w.cfg.MemoryUpkeep*memoryBits(o.State)+63)/64, &s.MemoryCosts)
 	if o.Energy <= 0 {
 		return nil, env
 	}
 	limits := w.cfg.VM
 	limits.Fuel = min(limits.Fuel, uint64(o.Energy))
-	res := vm.RunEnv(o.Genome.Code, limits, w.cfg.Costs, o.State, rand.New(rand.NewPCG(o.Seed, o.State.Age)), env)
+	res := o.Genome.Run(limits, w.cfg.Costs, o.State, rand.New(rand.NewPCG(o.Seed, o.State.Age)), env)
 	w.charge(o, int64(env.spentRequest), &s.RequestCosts)
 	w.charge(o, int64(env.spentVerify), &s.VerifyCosts)
 	w.charge(o, int64(res.FuelUsed-env.spentRequest-env.spentVerify), &s.ComputeCosts)
@@ -551,7 +624,7 @@ func (w *World) provenance(o *Organism) ledger.Provenance {
 	p := ledger.Provenance{
 		OrganismID:    organismID(o.ID),
 		GenomeHash:    o.GenomeHash,
-		GenomeVersion: genome.FormatVersion,
+		GenomeVersion: uint64(o.Genome.Format()),
 		Generation:    o.Generation,
 		Seed:          o.Seed,
 	}
@@ -585,6 +658,9 @@ func (w *World) kill(o *Organism, cause string) error {
 // The mutation stream depends only on the world seed, the parent's ID and its
 // birth number (ARCH 11.7, item 6).
 func (w *World) reproduce(p *Organism) error {
+	if w.cfg.Genome.Version() == 2 {
+		return w.reproduceV2(p)
+	}
 	slot, ok := w.takeFree()
 	if !ok {
 		w.stats.FailedBirths++
@@ -602,6 +678,66 @@ func (w *World) reproduce(p *Organism) error {
 	return w.events.Emit(Event{Tick: w.stats.Tick, Kind: EventBirth, Organism: c.ID, Parent: p.ID,
 		Founder: c.Founder, Generation: c.Generation, GenomeHash: c.GenomeHash, Slot: c.Slot,
 		Energy: c.Energy, Mutations: muts, Genome: c.Genome})
+}
+
+// reproduceV2 is reproduce for format 2 (ARCH 17.1, item 7). Without a
+// free slot nothing is paid. The parent pays the price once; the child is
+// mutated with up to 1 + retries attempts, attempt a from its own stream. If
+// every attempt breaks a limit, no child is born and a birth_failed event
+// gives the reason. The birth number of the streams counts the failed
+// births too, so that the next birth of the parent draws anew.
+func (w *World) reproduceV2(p *Organism) error {
+	if len(w.free) == 0 {
+		w.stats.FailedBirths++
+		return nil
+	}
+	w.charge(p, w.cfg.BirthCost+w.cfg.CopyCost*int64(p.Genome.Len()), &w.stats.ReproductionCosts)
+	n := p.Children + p.Failed
+	var rng *rand.Rand
+	g, b, err := genome.MutateV2(p.Genome, w.cfg.Genome, w.nextModule, func(a int) *rand.Rand {
+		rng = rand.New(attemptSource(w.cfg.Seed, p.ID, n, a))
+		return rng
+	})
+	ms := w.stats.Mutations
+	ms.Attempts += uint64(b.Attempts)
+	ms.Retries += uint64(max(b.Attempts-1, 0))
+	if err != nil {
+		ms.Invalid++
+		p.Failed++
+		return w.events.Emit(Event{Tick: w.stats.Tick, Kind: EventBirthFailed, Organism: p.ID, Parent: p.Parent,
+			Founder: p.Founder, Generation: p.Generation, GenomeHash: p.GenomeHash, Slot: p.Slot, Energy: p.Energy,
+			Cause: err.Error(), Attempts: b.Attempts})
+	}
+	w.nextModule = b.NextID
+	for _, m := range b.Mutations {
+		ms.Kinds[m.Kind]++
+		ms.Classes[m.Class-1]++
+	}
+	slot, _ := w.takeFree()
+	share := min(max(int64(float64(p.Energy)*w.cfg.ChildShare), 1), p.Energy-1)
+	p.Energy -= share
+	p.Children++
+	c := w.newOrganism(g, share, slot, rng.Uint64(), p)
+	w.stats.Births++
+	return w.events.Emit(Event{Tick: w.stats.Tick, Kind: EventBirth, Organism: c.ID, Parent: p.ID,
+		Founder: c.Founder, Generation: c.Generation, GenomeHash: c.GenomeHash, Slot: c.Slot,
+		Energy: c.Energy, ModuleMutations: b.Mutations, Attempts: b.Attempts, Genome: c.Genome})
+}
+
+// attemptSource returns the random source of mutation attempt a of the
+// birth number n of parent id: the birth source for the first attempt.
+func attemptSource(seed, id, n uint64, a int) *rand.PCG {
+	if a == 0 {
+		return birthSource(seed, id, n)
+	}
+	var b [40]byte
+	copy(b[:8], "CALretry")
+	binary.LittleEndian.PutUint64(b[8:], seed)
+	binary.LittleEndian.PutUint64(b[16:], id)
+	binary.LittleEndian.PutUint64(b[24:], n)
+	binary.LittleEndian.PutUint64(b[32:], uint64(a))
+	h := sha256.Sum256(b[:])
+	return rand.NewPCG(binary.LittleEndian.Uint64(h[:8]), binary.LittleEndian.Uint64(h[8:16]))
 }
 
 // birthSource returns the random source of the birth number n of parent id.
@@ -625,6 +761,7 @@ func (w *World) Stats() Stats {
 	for _, o := range w.alive {
 		s.AliveEnergy += o.Energy
 	}
+	s.Mutations = s.Mutations.clone()
 	return s
 }
 
@@ -671,6 +808,18 @@ func (w *World) StateHash() string {
 		int64(s.FailedBirths), int64(s.AgeDeaths), int64(len(w.free)), s.PoolPaid, s.RequestCosts,
 		int64(len(w.answered.ring)), int64(w.answered.next), int64(len(w.certified.keys))} {
 		put(uint64(v))
+	}
+	if m := s.Mutations; m != nil { // format 2 only: the hash of a format 1 world does not change
+		for _, v := range []uint64{w.nextModule, m.Attempts, m.Retries, m.Invalid, m.Classes[0], m.Classes[1], m.Classes[2], m.Classes[3]} {
+			put(v)
+		}
+		for _, k := range slices.Sorted(maps.Keys(m.Kinds)) {
+			h.Write([]byte(k))
+			put(m.Kinds[k])
+		}
+		for _, o := range w.alive {
+			put(o.Failed)
+		}
 	}
 	h.Write(w.answered.digest[:])
 	h.Write(w.certified.digest[:])

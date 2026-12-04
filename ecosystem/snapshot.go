@@ -37,7 +37,8 @@ type snapshot struct {
 	Stats      Stats   `json:"stats"`
 	RNG        []byte  `json:"rng"` // PCG state of the world generator
 	NextID     uint64  `json:"next_id"`
-	Free       []int   `json:"free"` // free slots in their order
+	NextModule uint64  `json:"next_module,omitempty"` // format 2: the counter of module ids
+	Free       []int   `json:"free"`                  // free slots in their order
 	Organisms  []orgV1 `json:"organisms"`
 
 	Seen      seenV1                `json:"seen"`
@@ -59,6 +60,7 @@ type orgV1 struct {
 	Submitted  uint64   `json:"submitted"`
 	Earned     int64    `json:"earned"`
 	Children   uint64   `json:"children"`
+	Failed     uint64   `json:"failed,omitempty"` // format 2: failed births
 	Immigrant  bool     `json:"immigrant,omitempty"`
 	Genome     []byte   `json:"genome"` // genome.Encode
 	Age        uint64   `json:"age"`
@@ -109,6 +111,9 @@ func (w *World) WriteSnapshot(out io.Writer) error {
 		Answered:  ringV1{Next: w.answered.next, Digest: slices.Clone(w.answered.digest[:])},
 		Certified: certifiedV1{Digest: slices.Clone(w.certified.digest[:])},
 	}
+	if w.cfg.Genome.Version() == 2 {
+		s.NextModule = w.nextModule
+	}
 	if s.Free == nil {
 		s.Free = []int{}
 	}
@@ -135,7 +140,7 @@ func (w *World) WriteSnapshot(out io.Writer) error {
 		s.Organisms = append(s.Organisms, orgV1{
 			ID: o.ID, Parent: o.Parent, Founder: o.Founder, Generation: o.Generation, Born: o.Born, Slot: o.Slot,
 			Energy: o.Energy, Seed: o.Seed, Records: o.Records, Submitted: o.Submitted, Earned: o.Earned,
-			Children: o.Children, Immigrant: o.Immigrant, Genome: o.Genome.Encode(), Age: o.State.Age, Mem: mem,
+			Children: o.Children, Failed: o.Failed, Immigrant: o.Immigrant, Genome: o.Genome.Encode(), Age: o.State.Age, Mem: mem,
 		})
 	}
 	if s.Organisms == nil {
@@ -180,7 +185,7 @@ func Restore(in io.Reader, eval *evaluator.Evaluator, events EventSink) (*World,
 	}
 	w := &World{
 		cfg: cfg, eval: eval, events: events, pcg: pcg, rng: rand.New(pcg),
-		slots: make([]*Organism, cfg.Slots), nextID: s.NextID, stats: s.Stats,
+		slots: make([]*Organism, cfg.Slots), nextID: s.NextID, stats: s.Stats, nextModule: s.NextModule,
 		seen: newSeenSet(cfg.SeenCapacity), answered: newAnsweredSet(cfg.Tasks.AnsweredCapacity),
 	}
 
@@ -210,10 +215,26 @@ func Restore(in io.Reader, eval *evaluator.Evaluator, events EventSink) (*World,
 		o := &Organism{
 			ID: so.ID, Parent: so.Parent, Founder: so.Founder, Generation: so.Generation, Born: so.Born, Slot: so.Slot,
 			Energy: so.Energy, Seed: so.Seed, Records: so.Records, Submitted: so.Submitted, Earned: so.Earned,
-			Children: so.Children, Immigrant: so.Immigrant, Genome: g, GenomeHash: g.Hash(), State: st,
+			Children: so.Children, Failed: so.Failed, Immigrant: so.Immigrant, Genome: g, GenomeHash: g.Hash(), State: st,
+		}
+		if g.V2 != nil {
+			for _, m := range g.V2.Modules {
+				if m.ID >= s.NextModule {
+					return nil, bad("organism %d: module id %d not below next_module %d", so.ID, m.ID, s.NextModule)
+				}
+			}
+		}
+		if so.Failed != 0 && cfg.Genome.Version() != 2 {
+			return nil, bad("organism %d: failed births in a format 1 world", so.ID)
 		}
 		w.slots[o.Slot] = o
 		w.alive = append(w.alive, o)
+	}
+	if v2 := cfg.Genome.Version() == 2; v2 != (s.Stats.Mutations != nil) || v2 != (s.NextModule != 0) {
+		return nil, bad("mutation counters or next_module do not match the genome format")
+	}
+	if m := s.Stats.Mutations; m != nil && m.Kinds == nil {
+		w.stats.Mutations = m.clone()
 	}
 	if len(s.Free)+len(w.alive) != cfg.Slots {
 		return nil, bad("free slots do not complement the organisms")

@@ -15,7 +15,6 @@ import (
 	"github.com/andysu/collatz-game/genome"
 	"github.com/andysu/collatz-game/measure"
 	"github.com/andysu/collatz-game/tasks"
-	"github.com/andysu/collatz-game/vm"
 )
 
 // ArchiveFile is the archive of algorithms of a run (package archive).
@@ -37,11 +36,12 @@ type orgInfo struct {
 	founder    uint64
 	generation uint64
 	born       uint64
+	gen        genome.Genome // its own genome: in format 2 genomes of one hash may differ in provenance
 }
 
 // genomeRef is a genome of living organisms or founders, with its probe.
 type genomeRef struct {
-	code []vm.Instr
+	gen  genome.Genome
 	desc archive.Descriptor
 	cell archive.Cell
 	refs int
@@ -72,11 +72,11 @@ func newArchiver(w io.Writer, world ecosystem.Config, a ArchiveConfig) *archiver
 }
 
 // hold keeps a genome; the first time it is probed.
-func (a *archiver) hold(hash string, code []vm.Instr) *genomeRef {
+func (a *archiver) hold(hash string, gen genome.Genome) *genomeRef {
 	g := a.genomes[hash]
 	if g == nil {
-		g = &genomeRef{code: code}
-		g.desc = archive.Describe(measure.Probe(a.world, code, hash, a.world.Seed))
+		g = &genomeRef{gen: gen}
+		g.desc = archive.Describe(measure.Probe(a.world, gen, hash, a.world.Seed))
 		g.cell = archive.CellOf(g.desc)
 		a.genomes[hash] = g
 	}
@@ -95,10 +95,10 @@ func (a *archiver) release(hash string) {
 func (a *archiver) Emit(e ecosystem.Event) error {
 	switch e.Kind {
 	case ecosystem.EventFound, ecosystem.EventImmigrate:
-		info := orgInfo{hash: e.GenomeHash, founder: e.Organism, born: e.Tick}
+		info := orgInfo{hash: e.GenomeHash, founder: e.Organism, born: e.Tick, gen: e.Genome}
 		a.living[e.Organism], a.founders[e.Organism] = info, info
-		a.hold(e.GenomeHash, e.Genome.Code)
-		a.hold(e.GenomeHash, e.Genome.Code) // once for the founder record
+		a.hold(e.GenomeHash, e.Genome)
+		a.hold(e.GenomeHash, e.Genome) // once for the founder record
 		a.family[e.Organism]++
 		if err := a.check(e.Tick, e.Organism, ""); err != nil {
 			return err
@@ -106,8 +106,8 @@ func (a *archiver) Emit(e ecosystem.Event) error {
 		return a.grown(e.Tick, e.Organism)
 	case ecosystem.EventBirth:
 		a.living[e.Organism] = orgInfo{hash: e.GenomeHash, parent: e.Parent, parentHash: a.living[e.Parent].hash,
-			founder: e.Founder, generation: e.Generation, born: e.Tick}
-		a.hold(e.GenomeHash, e.Genome.Code)
+			founder: e.Founder, generation: e.Generation, born: e.Tick, gen: e.Genome}
+		a.hold(e.GenomeHash, e.Genome)
 		a.family[e.Founder]++
 		if err := a.check(e.Tick, e.Organism, ""); err != nil {
 			return err
@@ -221,7 +221,7 @@ func (a *archiver) write(tick, organism uint64, info orgInfo, reason string) err
 		return fmt.Errorf("runner: archive: genome %s of organism %d is unknown", info.hash, organism)
 	}
 	e := archive.Entry{Seq: a.next, Tick: tick, Reason: reason, Hash: info.hash,
-		Code: hex.EncodeToString(genome.Genome{Code: g.code}.Encode()), Organism: organism, Parent: info.parent,
+		Code: hex.EncodeToString(info.gen.Encode()), Organism: organism, Parent: info.parent,
 		ParentHash: info.parentHash, Founder: info.founder, Generation: info.generation, Born: info.born,
 		Descriptor: g.desc, Cell: g.cell, Quality: a.quality[info.hash]}
 	if err := a.enc.Encode(e); err != nil {
@@ -267,8 +267,8 @@ func (a *archiver) load(dir string, w *ecosystem.World) error {
 	// the event log.
 	need := map[uint64]string{}
 	for _, o := range w.Organisms() {
-		a.living[o.ID] = orgInfo{hash: o.GenomeHash, parent: o.Parent, founder: o.Founder, generation: o.Generation, born: o.Born}
-		a.hold(o.GenomeHash, o.Genome.Code)
+		a.living[o.ID] = orgInfo{hash: o.GenomeHash, parent: o.Parent, founder: o.Founder, generation: o.Generation, born: o.Born, gen: o.Genome}
+		a.hold(o.GenomeHash, o.Genome)
 		a.family[o.Founder]++
 	}
 	for id, info := range a.living {
@@ -312,11 +312,14 @@ func (a *archiver) load(dir string, w *ecosystem.World) error {
 			a.living[id] = info
 		}
 	}
-	// The founders' genomes: of a living founder from the world, else from genomes.jsonl.
-	codes := map[string][]vm.Instr{}
+	// The founders' genomes: of a living founder from the world, else from
+	// genomes.jsonl. A founder's genome is the first of its hash there: its
+	// module ids are new at its founding, so only its descendants can share
+	// the hash.
+	codes := map[string]*genome.Genome{}
 	for f := range a.family {
 		if o, ok := a.living[f]; ok {
-			codes[o.hash] = a.genomes[o.hash].code
+			codes[o.hash] = &o.gen
 		} else {
 			codes[need[f]] = nil
 		}
@@ -335,7 +338,7 @@ func (a *archiver) load(dir string, w *ecosystem.World) error {
 			if err != nil {
 				return err
 			}
-			codes[g.Hash] = gen.Code
+			codes[g.Hash] = &gen
 		}
 		return nil
 	})
@@ -347,8 +350,8 @@ func (a *archiver) load(dir string, w *ecosystem.World) error {
 		if hash == "" || codes[hash] == nil {
 			return fmt.Errorf("%w: the genome of founder %d is not in the run files", ErrSnapshot, f)
 		}
-		a.founders[f] = orgInfo{hash: hash, founder: f, born: born[f]}
-		a.hold(hash, codes[hash])
+		a.founders[f] = orgInfo{hash: hash, founder: f, born: born[f], gen: *codes[hash]}
+		a.hold(hash, *codes[hash])
 	}
 	return nil
 }

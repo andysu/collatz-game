@@ -831,3 +831,29 @@ func (m *mutator) provenance(parent Genome) {
 		}
 	}
 }
+
+// Renumber returns g with module ids first, first+1, … in module order (the
+// calls and the entry follow) and the next free id. A world gives its
+// founders ids from its counter this way.
+func (g Genome) Renumber(first uint64) (Genome, uint64) {
+	c := g.Clone()
+	ids := map[uint64]uint64{}
+	for i := range c.Modules {
+		ids[c.Modules[i].ID] = first + uint64(i)
+	}
+	var walk func(n *Node)
+	walk = func(n *Node) {
+		if n.Op == Call {
+			n.Val = int64(ids[uint64(n.Val)])
+		}
+		for _, k := range n.Kids {
+			walk(k)
+		}
+	}
+	for i := range c.Modules {
+		c.Modules[i].ID = ids[c.Modules[i].ID]
+		walk(c.Modules[i].Body)
+	}
+	c.Entry = ids[c.Entry]
+	return c, first + uint64(len(c.Modules))
+}

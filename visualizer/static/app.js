@@ -228,7 +228,8 @@ function eventText(e) {
   switch (e.kind) {
     case "found": return ["засновник", `${o} на місці ${e.slot}`];
     case "immigrate": return ["іммігрант", `${o} на місці ${e.slot}`];
-    case "birth": return ["народження", `${o} від o${e.parent}, покоління ${e.generation}, мутацій ${(e.mutations || []).length}`];
+    case "birth": return ["народження", `${o} від o${e.parent}, покоління ${e.generation}, мутацій ${(e.mutations || e.module_mutations || []).length}`];
+    case "birth_failed": return ["невдале народження", `${o}: ${e.attempts} спроб, ${e.cause}`];
     case "death": return ["загибель", `${o}, причина: ${deathCause[e.cause] || e.cause}, вік ${fmt.format(e.age || 0)}` +
       (e.life ? `, нащадків ${fmt.format(e.life.children)}, рекордів ${fmt.format(e.life.records)}` : "")];
     case "record": return ["рекорд", `${o}: ${e.record.metric} = ${e.record.value}`];

@@ -226,7 +226,7 @@ func TestRunWritesResults(t *testing.T) {
 			t.Fatal(err)
 		}
 		dec, err := genome.Decode(raw)
-		if err != nil || dec.Hash() != g.Hash || len(dec.Code) != g.Length || hashes[g.Hash] {
+		if err != nil || dec.Hash() != g.Hash || dec.Len() != g.Length || hashes[g.Hash] {
 			t.Fatalf("genome entry %+v: %v", g, err)
 		}
 		hashes[g.Hash] = true

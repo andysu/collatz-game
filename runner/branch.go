@@ -217,6 +217,11 @@ func configChanges(a, b Config) ([]ConfigChange, error) {
 			out = append(out, ConfigChange{Path: p, Old: ov, New: nv})
 		}
 	}
+	for p, ov := range fa { // a value left out of b (omitempty) is removed
+		if _, ok := fb[p]; !ok {
+			out = append(out, ConfigChange{Path: p, Old: ov})
+		}
+	}
 	slices.SortFunc(out, func(x, y ConfigChange) int { return strings.Compare(x.Path, y.Path) })
 	return out, nil
 }

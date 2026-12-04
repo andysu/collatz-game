@@ -287,7 +287,7 @@ func (s *Server) handleOrganism(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, Organism{ID: o.ID, Parent: o.Parent, Founder: o.Founder, Generation: o.Generation, Born: o.Born,
 		Age: age, Slot: o.Slot, Energy: o.Energy, Records: o.Records, GenomeHash: o.GenomeHash,
-		GenomeLen: len(o.Genome.Code), Genome: o.Genome.String()})
+		GenomeLen: o.Genome.Len(), Genome: o.Genome.String()})
 }
 
 // ledgerSeqNone stands for "no record yet" (ledger sequence numbers start at 0).

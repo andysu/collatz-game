@@ -158,7 +158,7 @@ func TestStateOrganismRecordsEvents(t *testing.T) {
 	if res := get(t, fmt.Sprintf("%s/api/organism/%d", base, o.ID), &d); res.StatusCode != 200 {
 		t.Fatal(res.StatusCode)
 	}
-	if d.ID != o.ID || d.Slot != o.Slot || d.Energy != o.Energy || d.Age != o.Age() || d.Genome != o.Genome.String() || d.GenomeLen != len(o.Genome.Code) {
+	if d.ID != o.ID || d.Slot != o.Slot || d.Energy != o.Energy || d.Age != o.Age() || d.Genome != o.Genome.String() || d.GenomeLen != o.Genome.Len() {
 		t.Fatalf("organism %+v", d)
 	}
 	// The page shows the age as tick − born; check that this holds.

@@ -343,6 +343,34 @@ func TestArchiveCmd(t *testing.T) {
 	}
 }
 
+// A format 2 run: the archive shows a genome in the S-form, and archived
+// genomes are measured.
+func TestArchiveCmdFormat2(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "cal.json")
+	os.WriteFile(cfgPath, []byte(`{"archive": {"family_size": 2}, "world": {"genome": {"format": 2}, "slots": 100, "initial_population": 30,
+		"min_population": 10, "reproduce_threshold": 20000}}`), 0o644)
+	runs := filepath.Join(dir, "runs")
+	if code, _, errOut := call(t, "-config", cfgPath, "-ticks", "10", "-seed", "9", "-runs", runs, "-every", "0"); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	entries, _ := os.ReadDir(runs)
+	run := filepath.Join(runs, entries[0].Name())
+	b, _ := os.ReadFile(filepath.Join(run, "archive.jsonl"))
+	var first struct{ Hash string }
+	json.Unmarshal(b[:bytes.IndexByte(b, '\n')], &first)
+	code, out, errOut := call(t, "-archive", run, "-show", first.Hash[:10])
+	if code != 0 || !strings.Contains(out, "genome "+first.Hash) || !strings.Contains(out, " nodes; cell ") ||
+		!strings.Contains(out, "(genome (vm 1) (entry m") {
+		t.Fatalf("show: exit %d:\n%s%s", code, out, errOut)
+	}
+	snap := filepath.Join(run, "snapshots", "tick-000000000010.json.gz")
+	code, out, errOut = call(t, "-measure", snap, "-archived", "-hidden-seed", "3", "-per-level", "2", "-vm-runs", "2")
+	if code != 0 || !strings.Contains(out, "archived genomes") {
+		t.Fatalf("measure archived: exit %d:\n%s%s", code, out, errOut)
+	}
+}
+
 // Runs started in the same second get distinct directories.
 func TestSameSecondRuns(t *testing.T) {
 	runs := t.TempDir()
