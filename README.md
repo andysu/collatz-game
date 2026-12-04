@@ -8,7 +8,7 @@
 
 ### Стан
 
-Реалізовано фазу 0 (математичне ядро та журнал відкриттів) і фазу 1 (перший живий світ: віртуальна машина організмів, геноми з мутаціями, довірений оцінювач, екосистема, запуск без інтерфейсу `cmd/cal` і веб-спостерігач). Фаза 2 (еволюція та вимір прогресу): готовий ряд метрик стану процесу й список кандидатів; решту фази призупинено. Фаза 3 — перехід на архітектуру CAL v1: [docs/ARCH.md](docs/ARCH.md) (архітектура), [docs/TRY.md](docs/TRY.md) (початкові дослідницькі напрями й алгоритми-засновники); закони першої версії погоджено; реалізовано місця популяції, двофазний тік, життєвий цикл і економіку (пункт 8.8), інфраструктуру завдань і сімейства C1, S1, S3 (пункт 8.9.1), C5, S2, R2 (пункт 8.9.2) і P1 (пункт 8.9.3), знімки стану й продовження запуску (пункт 8.10.1), FREEZE і напівавтоматичний режим (пункт 8.10.2), гілки експериментів (пункт 8.10.3), вимірювальні набори (пункт 8.10.4), архів знань зі статусами результатів (пункт 8.11.1), вимір прогресу (пункт 8.11.2), архів алгоритмів (пункт 8.11.3). Початкова концепція, за якою зроблено фази 0–2, — [HANDOFF.md](HANDOFF.md) (історичний документ); план робіт — [TODO.md](TODO.md).
+Реалізовано фазу 0 (математичне ядро та журнал відкриттів) і фазу 1 (перший живий світ: віртуальна машина організмів, геноми з мутаціями, довірений оцінювач, екосистема, запуск без інтерфейсу `cmd/cal` і веб-спостерігач). Фаза 2 (еволюція та вимір прогресу): готовий ряд метрик стану процесу й список кандидатів; решту фази призупинено. Фаза 3 — перехід на архітектуру CAL v1: [docs/ARCH.md](docs/ARCH.md) (архітектура), [docs/TRY.md](docs/TRY.md) (початкові дослідницькі напрями й алгоритми-засновники); закони першої версії погоджено; реалізовано місця популяції, двофазний тік, життєвий цикл і економіку (пункт 8.8), інфраструктуру завдань і сімейства C1, S1, S3 (пункт 8.9.1), C5, S2, R2 (пункт 8.9.2) і P1 (пункт 8.9.3), знімки стану й продовження запуску (пункт 8.10.1), FREEZE і напівавтоматичний режим (пункт 8.10.2), гілки експериментів (пункт 8.10.3), вимірювальні набори (пункт 8.10.4), архів знань зі статусами результатів (пункт 8.11.1), вимір прогресу (пункт 8.11.2), архів алгоритмів (пункт 8.11.3); для генома v2 готові VM формату 2 (пункт 8.12.1) і мова модулів `dsl` (пункт 8.12.2). Початкова концепція, за якою зроблено фази 0–2, — [HANDOFF.md](HANDOFF.md) (історичний документ); план робіт — [TODO.md](TODO.md).
 
 ### Вимоги
 
@@ -94,6 +94,20 @@ go test ./...
 | `Validate(cfg)`, `Config.Validate()` | Перевірка канонічності геному й узгодженості конфігурації |
 
 Види мутацій: `point` (опкод), `operand` (регістр), `constant` (крок ±1..8 або нове значення), `insert`, `delete`, `duplicate` (фрагмент до `MaxDupLen`). Вид обирається пропорційно вагам серед застосовних (на `MaxLen` немає вставки й дублювання, на `MinLen` — видалення). Кількість мутацій нащадка має розподіл Пуассона із середнім `MutationRate` (за замовчуванням 1, не більше `MaxMutations`), тож близько 37 % нащадків — точні копії. Ваги за замовчуванням: `point`, `operand`, `constant`, `delete` по 0.2, `insert` 0.12, `duplicate` 0.08 (зростання й скорочення довжини врівноважені). Значення за замовчуванням — `DefaultConfig`.
+
+### Пакет `dsl`
+
+Геном v2 (пункт 8.12.2, ARCH 11.6): типізована мова модулів над `Int`, `Bool`, `Vec` і `Unit`, що компілюється в bytecode формату 2. Світ її ще не використовує (пункти 8.12.3–8.12.4). Повний опис — [docs/dsl.md](docs/dsl.md).
+
+| Функція | Що робить |
+|---|---|
+| `Check(g)` | Перевірка типів і меж: ≤ 16 модулів, ≤ 1024 вузлів (довжина генома), глибина ≤ 16, ≤ 16 слотів, до 4 параметрів і результатів, точка входу `(Int) -> Unit` |
+| `Encode()` / `Decode(data)` | Канонічна бінарна форма: у генома рівно одне кодування |
+| `Hash()` | SHA-256 коду генома (без версій модулів і provenance); `Module.Hash()` — сигнатури й тіла модуля |
+| `String()` / `Parse(text)` | S-форма для людей, наприклад `(def m2 (s0:Int) -> Int (if (lt s0 2) 0 (add 1 (call m2 (T s0)))))` |
+| `Compile(g)` | Компілятор у `vm.Program`: модуль — функція, слот — регістр |
+
+Семантика тотальна: ділення на 0, індекс поза межами чи від'ємний зсув дають 0; запуск зупиняють лише ресурси VM. Компілятор перевірено проти окремого еталонного інтерпретатора дерева на випадкових геномах.
 
 ### Пакет `evaluator`
 
@@ -213,6 +227,7 @@ go run ./cmd/cal -serve 127.0.0.1:8080 -ticks 5000
 | `ledger/` | Журнал відкриттів: формат запису, запис і читання з перевіркою, відтворення, тести |
 | `vm/` | Віртуальна машина організмів (формати 1 і 2), тести, fuzz-тести й бенчмарки |
 | `genome/` | Геноми: генерація, мутації, hash, серіалізація, тести |
+| `dsl/` | Геном v2: мова модулів, перевірка типів, бінарна й S-форма, компілятор у формат 2, тести й fuzz-тести |
 | `evaluator/` | Довірений оцінювач: метрики, ніші, вартість, нагороди, тести |
 | `ecosystem/` | Світ: місця популяції, двофазний тік, енергія й витрати, розмноження, завдання й пул, рівні, іммігранти для тестів, журнал подій, знімок і відновлення стану, зміна правил для гілки, тести |
 | `tasks/` | Сімейства завдань v1: генератори екземплярів і перевірники (C1, C5, S1, S2, S3, R2, P1), потік екземплярів, тести |
@@ -224,6 +239,7 @@ go run ./cmd/cal -serve 127.0.0.1:8080 -ticks 5000
 | `cmd/cal/` | Команда запуску (без інтерфейсу або з веб-спостерігачем), тести |
 | `visualizer/` | Веб-спостерігач: сервер, API, SSE, сторінка (`static/`), тести |
 | `docs/vm.md` | Інструкції, вартість і ліміти VM |
+| `docs/dsl.md` | Мова модулів генома v2: типи, вузли, форми, компілятор |
 | `HANDOFF.md` | Початкова концепція фаз 0–2 (історичний документ) |
 | `docs/ARCH.md` | Архітектура CAL v1: погоджені принципи й пропозиції |
 | `docs/TRY.md` | Початкові дослідницькі напрями, гіпотези й алгоритми-засновники |
@@ -236,7 +252,7 @@ A closed digital environment in which a population of program organisms evolves 
 
 ### Status
 
-Phase 0 (mathematical core and discovery ledger) and phase 1 (first living world: organism virtual machine, genomes with mutations, trusted evaluator, ecosystem, headless runner `cmd/cal` and web observer) are done. Phase 2 (evolution and progress measurement): the process metrics series and the candidate list are ready; the rest of the phase is suspended. Phase 3 moves to the CAL v1 architecture: [docs/ARCH.md](docs/ARCH.md) (architecture) and [docs/TRY.md](docs/TRY.md) (initial research directions and founder algorithms), both in Ukrainian; the laws of the first version are agreed; population slots, the two-phase tick, the life cycle and the economy are implemented (item 8.8), as are the task infrastructure and the families C1, S1, S3 (item 8.9.1) and C5, S2, R2 (item 8.9.2) and P1 (item 8.9.3), as are state snapshots and resuming a run (item 8.10.1) and FREEZE with the semi-automatic mode (item 8.10.2), experiment branches (item 8.10.3), measurement sets (item 8.10.4), the knowledge archive with result statuses (item 8.11.1), progress measurement (item 8.11.2), and the archive of algorithms (item 8.11.3). The original concept behind phases 0–2 is [HANDOFF.md](HANDOFF.md) (historical, Ukrainian); the work plan is [TODO.md](TODO.md) (Ukrainian).
+Phase 0 (mathematical core and discovery ledger) and phase 1 (first living world: organism virtual machine, genomes with mutations, trusted evaluator, ecosystem, headless runner `cmd/cal` and web observer) are done. Phase 2 (evolution and progress measurement): the process metrics series and the candidate list are ready; the rest of the phase is suspended. Phase 3 moves to the CAL v1 architecture: [docs/ARCH.md](docs/ARCH.md) (architecture) and [docs/TRY.md](docs/TRY.md) (initial research directions and founder algorithms), both in Ukrainian; the laws of the first version are agreed; population slots, the two-phase tick, the life cycle and the economy are implemented (item 8.8), as are the task infrastructure and the families C1, S1, S3 (item 8.9.1) and C5, S2, R2 (item 8.9.2) and P1 (item 8.9.3), as are state snapshots and resuming a run (item 8.10.1) and FREEZE with the semi-automatic mode (item 8.10.2), experiment branches (item 8.10.3), measurement sets (item 8.10.4), the knowledge archive with result statuses (item 8.11.1), progress measurement (item 8.11.2), and the archive of algorithms (item 8.11.3); for genome v2 the format 2 VM (item 8.12.1) and the module language `dsl` (item 8.12.2) are ready. The original concept behind phases 0–2 is [HANDOFF.md](HANDOFF.md) (historical, Ukrainian); the work plan is [TODO.md](TODO.md) (Ukrainian).
 
 ### Requirements
 
@@ -322,6 +338,20 @@ Organism genomes — programs for `vm` (HANDOFF.md, sections 5, 6.1).
 | `Validate(cfg)`, `Config.Validate()` | Checks that a genome is canonical and a configuration is consistent |
 
 Mutation kinds: `point` (opcode), `operand` (register), `constant` (step ±1..8 or a new value), `insert`, `delete`, `duplicate` (segment up to `MaxDupLen`). A kind is drawn in proportion to its weight among the applicable ones (no insert or duplicate at `MaxLen`, no delete at `MinLen`). The number of mutations of a child is Poisson with mean `MutationRate` (default 1, at most `MaxMutations`), so about 37 % of children are exact copies. Default weights: `point`, `operand`, `constant`, `delete` 0.2 each, `insert` 0.12, `duplicate` 0.08 (growth and shrinking of the length are balanced). Defaults are in `DefaultConfig`.
+
+### Package `dsl`
+
+Genome v2 (item 8.12.2, ARCH 11.6): a typed language of modules over `Int`, `Bool`, `Vec` and `Unit`, compiled into format 2 bytecode. The world does not use it yet (items 8.12.3–8.12.4). Full description: [docs/dsl.md](docs/dsl.md) (Ukrainian).
+
+| Function | What it does |
+|---|---|
+| `Check(g)` | Type and limit check: ≤ 16 modules, ≤ 1,024 nodes (the genome length), depth ≤ 16, ≤ 16 slots, up to 4 parameters and results, entry `(Int) -> Unit` |
+| `Encode()` / `Decode(data)` | Canonical binary form: a genome has exactly one encoding |
+| `Hash()` | SHA-256 of the genome's code (without module versions and provenance); `Module.Hash()` covers a module's signature and body |
+| `String()` / `Parse(text)` | S-form for people, e.g. `(def m2 (s0:Int) -> Int (if (lt s0 2) 0 (add 1 (call m2 (T s0)))))` |
+| `Compile(g)` | Compiler into `vm.Program`: a module is a function, a slot is a register |
+
+The semantics is total: division by 0, an index out of range or a negative shift give 0; only VM resources stop a run. The compiler is tested against a separate reference tree interpreter on random genomes.
 
 ### Package `evaluator`
 
@@ -441,6 +471,7 @@ The page `http://127.0.0.1:8080/` shows the world while it runs; after the run i
 | `ledger/` | Discovery ledger: record format, verified writing and reading, reproduction, tests |
 | `vm/` | Organism virtual machine (formats 1 and 2), tests, fuzz tests and benchmarks |
 | `genome/` | Genomes: generation, mutation, hash, serialization, tests |
+| `dsl/` | Genome v2: module language, type check, binary and S-form, compiler into format 2, tests and fuzz tests |
 | `evaluator/` | Trusted evaluator: metrics, niches, cost, rewards, tests |
 | `ecosystem/` | World: population slots, two-phase tick, energy and costs, reproduction, tasks and pool, levels, test immigrants, event log, state snapshot and restore, rule changes for a branch, tests |
 | `tasks/` | Task families v1: instance generators and checkers (C1, C5, S1, S2, S3, R2, P1), instance stream, tests |
@@ -452,6 +483,7 @@ The page `http://127.0.0.1:8080/` shows the world while it runs; after the run i
 | `cmd/cal/` | Run command (headless or with the web observer), tests |
 | `visualizer/` | Web observer: server, API, SSE, page (`static/`), tests |
 | `docs/vm.md` | VM instructions, costs and limits |
+| `docs/dsl.md` | Module language of genome v2: types, nodes, forms, compiler |
 | `HANDOFF.md` | Original concept of phases 0–2 (historical) |
 | `docs/ARCH.md` | CAL v1 architecture: agreed principles and proposals |
 | `docs/TRY.md` | Initial research directions, hypotheses and founder algorithms |
