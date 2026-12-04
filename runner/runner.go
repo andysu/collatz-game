@@ -37,6 +37,7 @@ import (
 	"github.com/andysu/collatz-game/evaluator"
 	"github.com/andysu/collatz-game/knowledge"
 	"github.com/andysu/collatz-game/ledger"
+	sci "github.com/andysu/collatz-game/progress"
 )
 
 // ErrInvalidConfig is returned for a configuration that cannot be used.
@@ -452,7 +453,13 @@ func (r *runFiles) run(ctx context.Context, w *ecosystem.World, opt Options) (Su
 		status.Triggers = sum.Freeze
 		if runErr == nil {
 			report := FreezeFile(status.Tick)
-			if runErr = writeJSON(filepath.Join(r.dir, report), freezeReport(w, r.ev.Niches(), sum.Freeze, r.last)); runErr == nil {
+			var prog sci.Report
+			entries, err := readArchive(filepath.Join(r.dir, KnowledgeFile)) // flushed by the snapshot
+			if err == nil {
+				prog, err = sci.Short(progressInput(w, r.ev, entries))
+			}
+			// A failed progress measurement goes into the report; it does not undo the freeze.
+			if runErr = writeJSON(filepath.Join(r.dir, report), freezeReport(w, r.ev.Niches(), sum.Freeze, r.last, prog, err)); runErr == nil {
 				status.Status, status.Report = StatusFrozen, report
 			}
 		}

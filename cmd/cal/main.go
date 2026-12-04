@@ -8,6 +8,8 @@
 //	cal -archive-run <run dir>
 //	cal -measure <run dir>/snapshots/tick-T.json.gz [-set anchor,validation,hidden]
 //	    [-hidden-seed S] [-per-level N] [-levels N] [-vm-runs N]
+//	cal -verify <run dir> [-recheck N]
+//	cal -progress <run dir>/snapshots/tick-T.json.gz [-random-seed S] [-random-cap N]
 //	cal -print-config
 //
 // A run freezes by itself on the triggers of its configuration (section
@@ -19,7 +21,9 @@
 // records the parent, the snapshot, the changes and -reason in branch.json;
 // -archive-run marks a run as finished in run.json; -measure runs the
 // genomes of a snapshot on the measurement sets of the task families,
-// isolated, and writes the report to measures/ of the run.
+// isolated, and writes the report to measures/ of the run; -verify checks
+// again the results in knowledge.jsonl of a run; -progress measures a
+// snapshot against the scientific goal and writes progress-<tick>.json.
 //
 // With -serve the web observer shows the running world at
 // http://127.0.0.1:PORT/; after the run it keeps serving the final state
@@ -105,6 +109,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	perLevel := fs.Int("per-level", 16, "instances of each family and level (with -measure)")
 	levels := fs.Int("levels", 0, "levels 1..N offered (with -measure; default: one above the highest open level)")
 	vmRuns := fs.Int("vm-runs", 64, "VM runs of every genome (with -measure)")
+	progressSnap := fs.String("progress", "", "measure this snapshot file of a run against the scientific goal")
+	randomSeed := fs.Uint64("random-seed", 0, "seed of the random search (with -progress; default: the world seed)")
+	randomCap := fs.Int("random-cap", 0, "most evaluations of the random search in a bucket (with -progress; default: the world's share, no limit)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -134,6 +141,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if flagSet(fs, "recheck") {
 		fmt.Fprintf(stderr, "cal: -recheck is used only with -verify\n")
 		return exitUsage
+	}
+	if flagSet(fs, "progress") {
+		return runProgress(ctx, fs, *progressSnap, *randomSeed, *randomCap, stdout, stderr)
+	}
+	for _, name := range []string{"random-seed", "random-cap"} {
+		if flagSet(fs, name) {
+			fmt.Fprintf(stderr, "cal: -%s is used only with -progress\n", name)
+			return exitUsage
+		}
 	}
 	if flagSet(fs, "measure") {
 		return runMeasure(ctx, fs, *measureSnap, *sets, *hiddenSeed, *perLevel, *levels, *vmRuns, stdout, stderr)
@@ -410,5 +426,66 @@ func runMeasure(ctx context.Context, fs *flag.FlagSet, snapshot, sets string, hi
 		}
 	}
 	fmt.Fprintf(stdout, "report: %s\n", path)
+	return exitOK
+}
+
+// runProgress is cal -progress.
+func runProgress(ctx context.Context, fs *flag.FlagSet, snapshot string, seed uint64, cap int, stdout, stderr io.Writer) int {
+	bad := false
+	fs.Visit(func(f *flag.Flag) {
+		bad = bad || f.Name != "progress" && f.Name != "random-seed" && f.Name != "random-cap"
+	})
+	if bad || snapshot == "" || cap < 0 {
+		fmt.Fprintf(stderr, "cal: -progress takes a snapshot file and only -random-seed and -random-cap (≥ 0)\n")
+		return exitUsage
+	}
+	opt := runner.ProgressOptions{RandomCap: cap}
+	if flagSet(fs, "random-seed") {
+		opt.RandomSeed = &seed
+	}
+	rep, path, err := runner.Progress(ctx, snapshot, opt)
+	if errors.Is(err, context.Canceled) {
+		fmt.Fprintf(stderr, "cal: progress measurement interrupted, no report written\n")
+		return exitInterrupted
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "cal: %v\n", err)
+		if errors.Is(err, runner.ErrSnapshot) || errors.Is(err, runner.ErrInvalidConfig) {
+			return exitUsage
+		}
+		return exitFailure
+	}
+	exact, atMax, compared, ahead, tied := 0, 0, 0, 0, 0
+	for _, n := range rep.Niches {
+		switch {
+		case n.Max != "":
+			exact++
+			if n.Record == n.Max {
+				atMax++
+			}
+		case n.Random != nil:
+			compared++
+			if n.Random.Beats {
+				ahead++
+			} else if n.Random.Best == n.Record {
+				tied++
+			}
+		}
+	}
+	r := rep.Random
+	fmt.Fprintf(stdout, "tick %d: %d niches; with a known maximum %d (at the maximum %d); compared with a random search %d (records ahead %d, equal %d)\n",
+		rep.Tick, len(rep.Niches), exact, atMax, compared, ahead, tied)
+	fmt.Fprintf(stdout, "random search: seed %d, %d evaluations per bucket (world %d in %d buckets", r.Seed, r.PerBucket, r.Submissions, r.Buckets)
+	if r.Capped {
+		fmt.Fprintf(stdout, ", cut to %d", r.Cap)
+	}
+	fmt.Fprintf(stdout, ")\n")
+	c := rep.Coverage
+	fmt.Fprintf(stdout, "P1: %d certificates (%d rejected)", c.Certificates, c.Rejected)
+	if k := len(c.Depths); k > 0 {
+		d := c.Depths[k-1]
+		fmt.Fprintf(stdout, "; up to depth %d they cover %.4g%% of the odd numbers, at most %.4g%%", d.Depth, 100*d.Covered, 100*d.Max)
+	}
+	fmt.Fprintf(stdout, "\ncounterexample: %s\nproof: %s\nevolution: %s\nreport: %s\n", rep.Goal.Counterexample, rep.Goal.Proof, rep.Goal.Evolution, path)
 	return exitOK
 }

@@ -12,6 +12,7 @@ import (
 	"slices"
 
 	"github.com/andysu/collatz-game/ecosystem"
+	sci "github.com/andysu/collatz-game/progress"
 )
 
 // FreezeConfig sets when a run freezes by itself (docs/ARCH.md 36, 37.1): it
@@ -196,6 +197,9 @@ type FreezeReport struct {
 	Families  []FamilyReport  `json:"families"`
 	Economy   EconomyReport   `json:"economy"`
 	Stats     ecosystem.Stats `json:"stats"`
+	Progress  sci.Report      `json:"progress"` // without the random search (cal -progress)
+	// ProgressError says why Progress is missing; the freeze itself stands.
+	ProgressError string `json:"progress_error,omitempty"`
 }
 
 // FamilyReport describes one of the leading families (living organisms of
@@ -226,9 +230,12 @@ type EconomyReport struct {
 // leadingFamilies is the number of families in a freeze report.
 const leadingFamilies = 10
 
-func freezeReport(w *ecosystem.World, niches int, triggers []Trigger, snap *SnapshotEntry) FreezeReport {
+func freezeReport(w *ecosystem.World, niches int, triggers []Trigger, snap *SnapshotEntry, prog sci.Report, progErr error) FreezeReport {
 	s := w.Stats()
-	r := FreezeReport{Tick: s.Tick, Triggers: triggers, Metrics: metricsLine(w, niches, ecosystem.Stats{}), Stats: s}
+	r := FreezeReport{Tick: s.Tick, Triggers: triggers, Metrics: metricsLine(w, niches, ecosystem.Stats{}), Stats: s, Progress: prog}
+	if progErr != nil {
+		r.ProgressError = progErr.Error()
+	}
 	if snap != nil {
 		r.Snapshot, r.StateHash = snap.File, snap.StateHash
 	}

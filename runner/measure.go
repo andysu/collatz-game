@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -115,27 +114,11 @@ func Measure(ctx context.Context, snapshot string, opt MeasureOptions) (MeasureR
 	if err := os.MkdirAll(filepath.Join(dir, MeasureDir), 0o755); err != nil {
 		return MeasureReport{}, "", fmt.Errorf("runner: %w", err)
 	}
-	// Reports made in the same second get the suffixes -2, -3, ...; the name
-	// is taken by creating the file, so parallel measurements do not collide.
+	// Reports made in the same second get the suffixes -2, -3, ...
 	name := fmt.Sprintf("tick-%012d-%s", e.Tick, rep.Created.Format("20060102T150405Z"))
-	for i := 1; i <= 1000; i++ {
-		path := filepath.Join(dir, MeasureDir, name+".json")
-		if i > 1 {
-			path = filepath.Join(dir, MeasureDir, fmt.Sprintf("%s-%d.json", name, i))
-		}
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-		if errors.Is(err, os.ErrExist) {
-			continue
-		}
-		if err != nil {
-			return MeasureReport{}, "", fmt.Errorf("runner: %w", err)
-		}
-		f.Close()
-		if err := writeJSON(path, rep); err != nil {
-			os.Remove(path)
-			return MeasureReport{}, "", err
-		}
-		return rep, path, nil
+	path, err := writeNewJSON(filepath.Join(dir, MeasureDir), name, rep)
+	if err != nil {
+		return MeasureReport{}, "", err
 	}
-	return MeasureReport{}, "", fmt.Errorf("runner: too many reports named %s", name)
+	return rep, path, nil
 }

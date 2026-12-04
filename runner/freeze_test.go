@@ -5,9 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/andysu/collatz-game/evaluator"
+	"github.com/andysu/collatz-game/ledger"
+	sci "github.com/andysu/collatz-game/progress"
 )
 
 func names(ts []Trigger) []string {
@@ -209,6 +214,18 @@ func TestFreezeResumeArchive(t *testing.T) {
 		rep.Metrics.Window.Ticks != 10 || rep.Stats != sum.Stats || len(rep.Families) == 0 ||
 		rep.Economy.PoolOffered != 10*cfg.World.Tasks.Pool || rep.Families[0].Organisms < rep.Families[len(rep.Families)-1].Organisms {
 		t.Fatalf("report %+v", rep)
+	}
+	if p := rep.Progress; p.Tick != 10 || len(p.Niches) != sum.Niches || p.Random != nil || p.Goal.Evolution != "continues" || rep.ProgressError != "" {
+		t.Fatalf("progress %+v %q", p, rep.ProgressError)
+	}
+	// A failed progress measurement is reported, the rest of the report stays.
+	ev, _ := evaluator.New(cfg.Evaluator, ledger.NewWriter(io.Discard, nil), fixed, nil)
+	w, err := readSnapshot(dir, last, ev, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bad := freezeReport(w, 0, nil, &last, sci.Report{}, errors.New("broken archive")); bad.ProgressError != "broken archive" || bad.Tick != 10 || len(bad.Families) == 0 {
+		t.Fatalf("report with a progress error: %+v", bad)
 	}
 	total := 0
 	for _, f := range rep.Families {

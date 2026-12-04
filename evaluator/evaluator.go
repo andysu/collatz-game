@@ -9,9 +9,11 @@
 package evaluator
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"strconv"
 	"time"
 
@@ -160,6 +162,31 @@ func (e *Evaluator) Best(n Niche) (Record, bool) {
 
 // Niches returns the number of filled niches.
 func (e *Evaluator) Niches() int { return len(e.best) }
+
+// NicheRecord is a niche with its current record.
+type NicheRecord struct {
+	Niche
+	Record
+}
+
+// Records returns the record of every filled niche, ordered by the metric
+// (in the order of Metrics) and then by the bucket.
+func (e *Evaluator) Records() []NicheRecord {
+	out := make([]NicheRecord, 0, len(e.best))
+	for n, r := range e.best {
+		out = append(out, NicheRecord{n, r})
+	}
+	slices.SortFunc(out, func(a, b NicheRecord) int {
+		if a.Metric != b.Metric {
+			return slices.Index(Metrics, a.Metric) - slices.Index(Metrics, b.Metric)
+		}
+		return cmp.Compare(a.Bucket, b.Bucket)
+	})
+	return out
+}
+
+// BucketBits is the width of a bit-length niche.
+func (e *Evaluator) BucketBits() uint { return e.cfg.BucketBits }
 
 func parseValue(m ledger.Metric, v string) (Record, error) {
 	if m == ledger.PeakRatio {

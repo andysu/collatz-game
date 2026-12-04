@@ -270,6 +270,37 @@ func TestVerify(t *testing.T) {
 	}
 }
 
+func TestProgress(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "cal.json")
+	os.WriteFile(cfgPath, []byte(`{"world": {"slots": 100, "initial_population": 30, "min_population": 10}}`), 0o644)
+	runs := filepath.Join(dir, "runs")
+	if code, _, errOut := call(t, "-config", cfgPath, "-ticks", "10", "-seed", "9", "-runs", runs, "-every", "0"); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	entries, _ := os.ReadDir(runs)
+	snap := filepath.Join(runs, entries[0].Name(), "snapshots", "tick-000000000010.json.gz")
+	code, out, errOut := call(t, "-progress", snap, "-random-cap", "4")
+	if code != 0 || !strings.Contains(out, "tick 10: ") || !strings.Contains(out, "random search: seed 9, ") ||
+		!strings.Contains(out, "P1: 0 certificates") || !strings.Contains(out, "evolution: continues") || !strings.Contains(out, "progress-000000000010.json") {
+		t.Fatalf("exit %d:\n%s%s", code, out, errOut)
+	}
+	if code, out, _ := call(t, "-progress", snap, "-random-seed", "3", "-random-cap", "1"); code != 0 || !strings.Contains(out, "seed 3, ") {
+		t.Fatalf("seed: exit %d: %s", code, out)
+	}
+	for name, args := range map[string][]string{
+		"other flag":     {"-progress", snap, "-ticks", "5"},
+		"empty":          {"-progress", ""},
+		"cap -1":         {"-progress", snap, "-random-cap", "-1"},
+		"seed alone":     {"-random-seed", "3", "-runs", runs},
+		"not a snapshot": {"-progress", cfgPath},
+	} {
+		if code, _, errOut := call(t, args...); code != 2 || errOut == "" {
+			t.Errorf("%s: exit %d, stderr %q", name, code, errOut)
+		}
+	}
+}
+
 // Runs started in the same second get distinct directories.
 func TestSameSecondRuns(t *testing.T) {
 	runs := t.TempDir()
