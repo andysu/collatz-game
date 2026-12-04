@@ -66,7 +66,7 @@ func (p printer) node(n *Node, scope []Kind) {
 	case Call:
 		fmt.Fprintf(p.b, " m%d", n.Val)
 	case Let:
-		t, _ := checker{g: p.g}.typeOf(n.Kids[0], scope, "")
+		t, _ := checker{g: p.g}.typeOf(n.Kids[0], scope, nil)
 		names := make([]string, t.Len())
 		for i := range names {
 			names[i] = fmt.Sprintf("s%d", len(scope)+i)
@@ -393,7 +393,7 @@ func (p parser) node(s sx, scope []Kind, depth int) (*Node, error) {
 		if err != nil {
 			return nil, err
 		}
-		t, err := checker{g: p.g}.typeOf(val, scope, "")
+		t, err := checker{g: p.g}.typeOf(val, scope, nil)
 		if err != nil {
 			return bad(err.Error())
 		}

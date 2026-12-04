@@ -3,6 +3,7 @@ package dsl
 import (
 	"errors"
 	"fmt"
+	"strconv"
 )
 
 // ErrInvalid is returned for a genome that breaks a type rule or a limit.
@@ -48,7 +49,7 @@ func Check(g Genome) error {
 	}
 	for _, m := range g.Modules {
 		c := checker{g: &g}
-		t, err := c.typeOf(m.Body, m.Sig.Params, "")
+		t, err := c.typeOf(m.Body, m.Sig.Params, nil)
 		if err != nil {
 			return fmt.Errorf("%w: module %d: %w", ErrInvalid, m.ID, err)
 		}
@@ -99,21 +100,35 @@ func (s Signature) String() string {
 
 type checker struct{ g *Genome }
 
+// nodePath is the path of a node for errors: kid indices from the root,
+// rendered only when an error needs it.
+type nodePath struct {
+	up  *nodePath
+	kid int
+}
+
+func (p *nodePath) String() string {
+	if p == nil {
+		return ""
+	}
+	return p.up.String() + strconv.Itoa(p.kid) + "."
+}
+
 // typeOf returns the type of n in a scope of slot kinds; path names the node
-// for errors (kid indices from the root).
-func (c checker) typeOf(n *Node, scope []Kind, path string) (Type, error) {
+// for errors (nil for the root).
+func (c checker) typeOf(n *Node, scope []Kind, path *nodePath) (Type, error) {
 	if n == nil {
-		return Type{}, fmt.Errorf("node %q: missing", path)
+		return Type{}, fmt.Errorf("node %q: missing", path.String())
 	}
 	fail := func(format string, a ...any) (Type, error) {
-		at := path
+		at := path.String()
 		if at == "" {
 			at = "root"
 		}
 		return Type{}, fmt.Errorf("node %s (%s): %s", at, opString(n.Op), fmt.Sprintf(format, a...))
 	}
 	kid := func(i int, sc []Kind) (Type, error) {
-		return c.typeOf(n.Kids[i], sc, fmt.Sprintf("%s%d.", path, i))
+		return c.typeOf(n.Kids[i], sc, &nodePath{path, i})
 	}
 	want := func(nk int, val bool) error {
 		if len(n.Kids) != nk {

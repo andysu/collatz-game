@@ -105,7 +105,7 @@ func (c *compiler) module(m Module) (vm.Func, error) {
 }
 
 func (c *compiler) typeOf(n *Node, scope []Kind) Type {
-	t, _ := checker{g: c.g}.typeOf(n, scope, "") // the genome is checked
+	t, _ := checker{g: c.g}.typeOf(n, scope, nil) // the genome is checked
 	return t
 }
 
