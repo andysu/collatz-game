@@ -251,7 +251,7 @@ func TestFreezeResumeArchive(t *testing.T) {
 	if err != nil || ws.Stats != readSummary(t, dir).Stats {
 		t.Fatalf("a run without freezes differs: %v\n%+v\n%+v", err, ws.Stats, readSummary(t, dir).Stats)
 	}
-	for _, name := range []string{"events.jsonl", "metrics.jsonl", "ledger.jsonl", "genomes.jsonl", "rewards.jsonl", "candidates.jsonl"} {
+	for _, name := range []string{"events.jsonl", "metrics.jsonl", "ledger.jsonl", "genomes.jsonl", "rewards.jsonl", "candidates.jsonl", "archive.jsonl"} {
 		a, _ := os.ReadFile(filepath.Join(whole, name))
 		b, _ := os.ReadFile(filepath.Join(dir, name))
 		if !bytes.Equal(a, b) {

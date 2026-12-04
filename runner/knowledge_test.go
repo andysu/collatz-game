@@ -199,11 +199,12 @@ func TestKnowledgeLockedResume(t *testing.T) {
 	}
 }
 
-// A run of 8.10 (no knowledge.jsonl, no size in the manifest) resumes and
-// branches with an archive that starts empty.
+// A run of 8.10 (no knowledge.jsonl and archive.jsonl, no sizes in the
+// manifest) resumes and branches with archives that start empty.
 func TestKnowledgeOldRun(t *testing.T) {
 	cfg, parent := branchParent(t)
 	os.Remove(filepath.Join(parent, KnowledgeFile))
+	os.Remove(filepath.Join(parent, ArchiveFile))
 	path := filepath.Join(parent, SnapshotDir, "manifest.jsonl")
 	data, _ := os.ReadFile(path)
 	var out []byte
@@ -215,6 +216,7 @@ func TestKnowledgeOldRun(t *testing.T) {
 			t.Fatal(err)
 		}
 		delete(m["files"].(map[string]any), KnowledgeFile)
+		delete(m["files"].(map[string]any), ArchiveFile)
 		b, _ := json.Marshal(m)
 		out = append(append(out, b...), '\n')
 	}
@@ -227,7 +229,9 @@ func TestKnowledgeOldRun(t *testing.T) {
 	if _, err := Resume(context.Background(), parent, 5, Options{Now: fixed}); err != nil {
 		t.Fatalf("resume of an old run: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(parent, KnowledgeFile)); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{KnowledgeFile, ArchiveFile} {
+		if _, err := os.Stat(filepath.Join(parent, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

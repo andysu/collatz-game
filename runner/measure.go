@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/andysu/collatz-game/evaluator"
+	"github.com/andysu/collatz-game/genome"
 	"github.com/andysu/collatz-game/ledger"
 	"github.com/andysu/collatz-game/measure"
 	"github.com/andysu/collatz-game/tasks"
@@ -27,6 +29,7 @@ type MeasureOptions struct {
 	PerLevel   int
 	Levels     int
 	Runs       int
+	Archived   bool             // measure the genomes of archive.jsonl archived at or before the snapshot tick, one organism each, instead of the living ones
 	Now        func() time.Time // names the report; time.Now if nil
 }
 
@@ -36,6 +39,7 @@ type MeasureReport struct {
 	Tick      uint64           `json:"tick"`
 	StateHash string           `json:"state_hash"`
 	Organisms int              `json:"organisms"`
+	Source    string           `json:"source"` // living or archive
 	Created   time.Time        `json:"created"`
 	Sets      []measure.Report `json:"sets"`
 }
@@ -66,15 +70,23 @@ func Measure(ctx context.Context, snapshot string, opt MeasureOptions) (MeasureR
 	}
 	wc := w.Config()
 	var genomes []measure.Genome
-	index := map[string]int{}
-	for _, o := range w.Organisms() {
-		i, ok := index[o.GenomeHash]
-		if !ok {
-			i = len(genomes)
-			index[o.GenomeHash] = i
-			genomes = append(genomes, measure.Genome{Hash: o.GenomeHash, Code: o.Genome.Code})
+	source := "living"
+	if opt.Archived {
+		source = "archive"
+		if genomes, err = archivedGenomes(dir, e.Tick); err != nil {
+			return MeasureReport{}, "", err
 		}
-		genomes[i].Organisms++
+	} else {
+		index := map[string]int{}
+		for _, o := range w.Organisms() {
+			i, ok := index[o.GenomeHash]
+			if !ok {
+				i = len(genomes)
+				index[o.GenomeHash] = i
+				genomes = append(genomes, measure.Genome{Hash: o.GenomeHash, Code: o.Genome.Code})
+			}
+			genomes[i].Organisms++
+		}
 	}
 	if len(opt.Sets) == 0 {
 		opt.Sets = tasks.Sets
@@ -96,7 +108,7 @@ func Measure(ctx context.Context, snapshot string, opt MeasureOptions) (MeasureR
 	if opt.Now != nil {
 		now = opt.Now
 	}
-	rep := MeasureReport{Snapshot: e.File, Tick: e.Tick, StateHash: e.StateHash, Organisms: w.Stats().Population, Created: now().UTC()}
+	rep := MeasureReport{Snapshot: e.File, Tick: e.Tick, StateHash: e.StateHash, Organisms: w.Stats().Population, Source: source, Created: now().UTC()}
 	for _, set := range opt.Sets {
 		seed := opt.HiddenSeed
 		if set == tasks.SetValidation {
@@ -121,4 +133,29 @@ func Measure(ctx context.Context, snapshot string, opt MeasureOptions) (MeasureR
 		return MeasureReport{}, "", err
 	}
 	return rep, path, nil
+}
+
+// archivedGenomes returns the genomes archived in the run in dir at or
+// before tick, one organism each.
+func archivedGenomes(dir string, tick uint64) ([]measure.Genome, error) {
+	entries, err := ReadArchiveFile(dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []measure.Genome
+	for _, a := range entries {
+		if a.Tick > tick {
+			continue
+		}
+		raw, err := hex.DecodeString(a.Code)
+		if err != nil {
+			return nil, fmt.Errorf("runner: archive entry %d: %w", a.Seq, err)
+		}
+		g, err := genome.Decode(raw)
+		if err != nil {
+			return nil, fmt.Errorf("runner: archive entry %d: %w", a.Seq, err)
+		}
+		out = append(out, measure.Genome{Hash: a.Hash, Code: g.Code, Organisms: 1})
+	}
+	return out, nil
 }

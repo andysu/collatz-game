@@ -58,7 +58,7 @@ func TestControlBranch(t *testing.T) {
 	if !reflect.DeepEqual(before, dirDigest(t, parent)) {
 		t.Fatal("the branch changed its parent")
 	}
-	for _, name := range []string{"events.jsonl", "metrics.jsonl", "candidates.jsonl", "genomes.jsonl", "rewards.jsonl", "knowledge.jsonl",
+	for _, name := range []string{"events.jsonl", "metrics.jsonl", "candidates.jsonl", "genomes.jsonl", "rewards.jsonl", "knowledge.jsonl", "archive.jsonl",
 		"ledger.jsonl", "ledger.jsonl.head", "snapshots/tick-000000000060.json.gz", "snapshots/tick-000000000080.json.gz"} {
 		a, _ := os.ReadFile(filepath.Join(parent, name))
 		b, err := os.ReadFile(filepath.Join(dir, name))

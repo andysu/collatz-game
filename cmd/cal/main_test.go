@@ -301,6 +301,48 @@ func TestProgress(t *testing.T) {
 	}
 }
 
+func TestArchiveCmd(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "cal.json")
+	os.WriteFile(cfgPath, []byte(`{"archive": {"family_size": 2}, "world": {"slots": 100, "initial_population": 30, "min_population": 10, "reproduce_threshold": 20000}}`), 0o644)
+	runs := filepath.Join(dir, "runs")
+	if code, _, errOut := call(t, "-config", cfgPath, "-ticks", "10", "-seed", "9", "-runs", runs, "-every", "0"); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	entries, _ := os.ReadDir(runs)
+	run := filepath.Join(runs, entries[0].Name())
+	code, out, errOut := call(t, "-archive", run)
+	if code != 0 || !strings.Contains(out, " cells\n") || !strings.Contains(out, "new_cell") || !strings.Contains(out, "family") {
+		t.Fatalf("exit %d:\n%s%s", code, out, errOut)
+	}
+	b, _ := os.ReadFile(filepath.Join(run, "archive.jsonl"))
+	var first struct{ Hash string }
+	json.Unmarshal(b[:bytes.IndexByte(b, '\n')], &first)
+	if code, out, errOut := call(t, "-archive", run, "-show", first.Hash[:10]); code != 0 || !strings.Contains(out, "genome "+first.Hash) ||
+		!strings.Contains(out, "behavior: ") || !strings.Contains(out, "  0  ") {
+		t.Fatalf("show: exit %d:\n%s%s", code, out, errOut)
+	}
+	snap := filepath.Join(run, "snapshots", "tick-000000000010.json.gz")
+	code, out, errOut = call(t, "-measure", snap, "-archived", "-hidden-seed", "3", "-per-level", "2", "-vm-runs", "2")
+	if code != 0 || !strings.Contains(out, "archived genomes") || strings.Contains(out, "set anchor") || !strings.Contains(out, "set validation (seed 9)") ||
+		!strings.Contains(out, "set hidden (seed 3)") {
+		t.Fatalf("measure archived: exit %d:\n%s%s", code, out, errOut)
+	}
+	for name, args := range map[string][]string{
+		"other flag":     {"-archive", run, "-ticks", "5"},
+		"empty":          {"-archive", ""},
+		"empty show":     {"-archive", run, "-show", ""},
+		"no match":       {"-archive", run, "-show", "zz"},
+		"show alone":     {"-show", "ab", "-runs", runs},
+		"archived alone": {"-archived", "-runs", runs},
+		"not a run":      {"-archive", dir},
+	} {
+		if code, _, errOut := call(t, args...); code != 2 || errOut == "" {
+			t.Errorf("%s: exit %d, stderr %q", name, code, errOut)
+		}
+	}
+}
+
 // Runs started in the same second get distinct directories.
 func TestSameSecondRuns(t *testing.T) {
 	runs := t.TempDir()

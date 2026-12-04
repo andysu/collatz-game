@@ -8,6 +8,8 @@
 //	cal -archive-run <run dir>
 //	cal -measure <run dir>/snapshots/tick-T.json.gz [-set anchor,validation,hidden]
 //	    [-hidden-seed S] [-per-level N] [-levels N] [-vm-runs N]
+//	cal -measure <run dir>/snapshots/tick-T.json.gz -archived [-set validation,hidden] ...
+//	cal -archive <run dir> [-show HASH]
 //	cal -verify <run dir> [-recheck N]
 //	cal -progress <run dir>/snapshots/tick-T.json.gz [-random-seed S] [-random-cap N]
 //	cal -print-config
@@ -23,7 +25,9 @@
 // genomes of a snapshot on the measurement sets of the task families,
 // isolated, and writes the report to measures/ of the run; -verify checks
 // again the results in knowledge.jsonl of a run; -progress measures a
-// snapshot against the scientific goal and writes progress-<tick>.json.
+// snapshot against the scientific goal and writes progress-<tick>.json;
+// -archive lists the archive of algorithms of a run and -show disassembles
+// one of its genomes; -measure -archived measures the archived genomes.
 //
 // With -serve the web observer shows the running world at
 // http://127.0.0.1:PORT/; after the run it keeps serving the final state
@@ -42,6 +46,7 @@ import (
 	"context"
 	cryptorand "crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -55,6 +60,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/andysu/collatz-game/archive"
+	"github.com/andysu/collatz-game/genome"
 	"github.com/andysu/collatz-game/runner"
 	"github.com/andysu/collatz-game/tasks"
 	"github.com/andysu/collatz-game/visualizer"
@@ -109,6 +116,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	perLevel := fs.Int("per-level", 16, "instances of each family and level (with -measure)")
 	levels := fs.Int("levels", 0, "levels 1..N offered (with -measure; default: one above the highest open level)")
 	vmRuns := fs.Int("vm-runs", 64, "VM runs of every genome (with -measure)")
+	archived := fs.Bool("archived", false, "measure the genomes of the archive of algorithms (with -measure; default sets validation,hidden)")
+	archiveDir := fs.String("archive", "", "list the archive of algorithms (archive.jsonl) of the run in this directory")
+	show := fs.String("show", "", "disassemble the archived genome with this hash or hash prefix (with -archive)")
 	progressSnap := fs.String("progress", "", "measure this snapshot file of a run against the scientific goal")
 	randomSeed := fs.Uint64("random-seed", 0, "seed of the random search (with -progress; default: the world seed)")
 	randomCap := fs.Int("random-cap", 0, "most evaluations of the random search in a bucket (with -progress; default: the world's share, no limit)")
@@ -151,10 +161,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return exitUsage
 		}
 	}
-	if flagSet(fs, "measure") {
-		return runMeasure(ctx, fs, *measureSnap, *sets, *hiddenSeed, *perLevel, *levels, *vmRuns, stdout, stderr)
+	if flagSet(fs, "archive") {
+		return runArchive(fs, *archiveDir, *show, stdout, stderr)
 	}
-	for _, name := range []string{"set", "hidden-seed", "per-level", "levels", "vm-runs"} {
+	if flagSet(fs, "show") {
+		fmt.Fprintf(stderr, "cal: -show is used only with -archive\n")
+		return exitUsage
+	}
+	if flagSet(fs, "measure") {
+		if *archived && !flagSet(fs, "set") {
+			*sets = tasks.SetValidation + "," + tasks.SetHidden
+		}
+		return runMeasure(ctx, fs, *measureSnap, *sets, *hiddenSeed, *perLevel, *levels, *vmRuns, *archived, stdout, stderr)
+	}
+	for _, name := range []string{"set", "hidden-seed", "per-level", "levels", "vm-runs", "archived"} {
 		if flagSet(fs, name) {
 			fmt.Fprintf(stderr, "cal: -%s is used only with -measure\n", name)
 			return exitUsage
@@ -372,8 +392,8 @@ func runVerify(ctx context.Context, fs *flag.FlagSet, dir string, recheck uint64
 }
 
 // runMeasure is cal -measure.
-func runMeasure(ctx context.Context, fs *flag.FlagSet, snapshot, sets string, hiddenSeed uint64, perLevel, levels, vmRuns int, stdout, stderr io.Writer) int {
-	allowed := map[string]bool{"measure": true, "set": true, "hidden-seed": true, "per-level": true, "levels": true, "vm-runs": true}
+func runMeasure(ctx context.Context, fs *flag.FlagSet, snapshot, sets string, hiddenSeed uint64, perLevel, levels, vmRuns int, archived bool, stdout, stderr io.Writer) int {
+	allowed := map[string]bool{"measure": true, "set": true, "hidden-seed": true, "per-level": true, "levels": true, "vm-runs": true, "archived": true}
 	bad := ""
 	fs.Visit(func(f *flag.Flag) {
 		if !allowed[f.Name] && bad == "" {
@@ -381,10 +401,10 @@ func runMeasure(ctx context.Context, fs *flag.FlagSet, snapshot, sets string, hi
 		}
 	})
 	if bad != "" || snapshot == "" || perLevel < 1 || levels < 0 || vmRuns < 1 {
-		fmt.Fprintf(stderr, "cal: -measure takes a snapshot file and only -set, -hidden-seed, -per-level (≥ 1), -levels, -vm-runs (≥ 1)\n")
+		fmt.Fprintf(stderr, "cal: -measure takes a snapshot file and only -set, -hidden-seed, -per-level (≥ 1), -levels, -vm-runs (≥ 1), -archived\n")
 		return exitUsage
 	}
-	opt := runner.MeasureOptions{HiddenSeed: hiddenSeed, PerLevel: perLevel, Levels: levels, Runs: vmRuns}
+	opt := runner.MeasureOptions{HiddenSeed: hiddenSeed, PerLevel: perLevel, Levels: levels, Runs: vmRuns, Archived: archived}
 	for _, s := range strings.Split(sets, ",") {
 		if !slices.Contains(tasks.Sets, s) || slices.Contains(opt.Sets, s) {
 			fmt.Fprintf(stderr, "cal: -set: %q is not one of %s, or repeated\n", s, strings.Join(tasks.Sets, ", "))
@@ -416,7 +436,11 @@ func runMeasure(ctx context.Context, fs *flag.FlagSet, snapshot, sets string, hi
 		}
 		return exitFailure
 	}
-	fmt.Fprintf(stdout, "tick %d, %d organisms\n", rep.Tick, rep.Organisms)
+	if archived {
+		fmt.Fprintf(stdout, "tick %d, archived genomes\n", rep.Tick)
+	} else {
+		fmt.Fprintf(stdout, "tick %d, %d organisms\n", rep.Tick, rep.Organisms)
+	}
 	for _, r := range rep.Sets {
 		fmt.Fprintf(stdout, "set %s (seed %d): %d genomes, %d instances per family and level, %d VM runs each\n",
 			r.Set, r.Seed, r.Genomes, r.PerLevel, r.Runs)
@@ -487,5 +511,77 @@ func runProgress(ctx context.Context, fs *flag.FlagSet, snapshot string, seed ui
 		fmt.Fprintf(stdout, "; up to depth %d they cover %.4g%% of the odd numbers, at most %.4g%%", d.Depth, 100*d.Covered, 100*d.Max)
 	}
 	fmt.Fprintf(stdout, "\ncounterexample: %s\nproof: %s\nevolution: %s\nreport: %s\n", rep.Goal.Counterexample, rep.Goal.Proof, rep.Goal.Evolution, path)
+	return exitOK
+}
+
+// runArchive is cal -archive.
+func runArchive(fs *flag.FlagSet, dir, show string, stdout, stderr io.Writer) int {
+	bad := false
+	fs.Visit(func(f *flag.Flag) { bad = bad || f.Name != "archive" && f.Name != "show" })
+	if bad || dir == "" || flagSet(fs, "show") && show == "" {
+		fmt.Fprintf(stderr, "cal: -archive takes a run directory and only -show HASH\n")
+		return exitUsage
+	}
+	if _, err := runner.ReadStatus(dir); err != nil {
+		fmt.Fprintf(stderr, "cal: %v\n", err)
+		return exitUsage
+	}
+	entries, err := runner.ReadArchiveFile(dir)
+	if err != nil {
+		fmt.Fprintf(stderr, "cal: %v\n", err)
+		return exitFailure
+	}
+	if show != "" {
+		var found []archive.Entry
+		for _, e := range entries {
+			if strings.HasPrefix(e.Hash, show) {
+				found = append(found, e)
+			}
+		}
+		if len(found) != 1 {
+			fmt.Fprintf(stderr, "cal: %d archived genomes match %q\n", len(found), show)
+			return exitUsage
+		}
+		e := found[0]
+		raw, err := hex.DecodeString(e.Code)
+		var g genome.Genome
+		if err == nil {
+			g, err = genome.Decode(raw)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "cal: archive entry %d: %v\n", e.Seq, err)
+			return exitFailure
+		}
+		d := e.Descriptor
+		parent := "none (a founder)"
+		if e.Parent != 0 {
+			parent = fmt.Sprintf("%d (genome %s)", e.Parent, e.ParentHash)
+		}
+		fmt.Fprintf(stdout, "genome %s\narchived at tick %d: %s; organism %d (born %d, generation %d), parent %s, founder %d\n",
+			e.Hash, e.Tick, e.Reason, e.Organism, e.Born, e.Generation, parent, e.Founder)
+		fmt.Fprintf(stdout, "behavior: family %q level %d, submissions up to %d bits, fuel %.1f%%, %d instructions; cell %v\n",
+			d.Family, d.Level, d.SubmitBits, 100*d.FuelShare, d.Length, e.Cell)
+		fmt.Fprintf(stdout, "quality: %d correct answers, income %d, %d records\n\n%s", e.Quality.Correct, e.Quality.Income, e.Quality.Records, g)
+		return exitOK
+	}
+	cells := map[archive.Cell]bool{}
+	for _, e := range entries {
+		cells[e.Cell] = true
+	}
+	fmt.Fprintf(stdout, "%d genomes in %d of %d cells\n", len(entries), len(cells), archive.GridSize)
+	if len(entries) > 0 {
+		fmt.Fprintf(stdout, "%5s %8s %-11s %-12s %-6s %5s %6s %5s %8s %10s %7s %5s\n",
+			"seq", "tick", "reason", "hash", "family", "bits", "fuel%", "len", "correct", "income", "records", "gen")
+	}
+	for _, e := range entries {
+		d := e.Descriptor
+		fam := "-"
+		if d.Family != "" {
+			fam = fmt.Sprintf("%s/%d", d.Family, d.Level)
+		}
+		fmt.Fprintf(stdout, "%5d %8d %-11s %-12s %-6s %5d %6.1f %5d %8d %10d %7d %5d\n",
+			e.Seq, e.Tick, e.Reason, e.Hash[:min(12, len(e.Hash))], fam, d.SubmitBits, 100*d.FuelShare, d.Length,
+			e.Quality.Correct, e.Quality.Income, e.Quality.Records, e.Generation)
+	}
 	return exitOK
 }

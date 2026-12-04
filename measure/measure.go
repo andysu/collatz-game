@@ -236,6 +236,8 @@ type env struct {
 	open    *tasks.Instance
 	res     counts
 	seen    map[string]bool // novelty keys of the correct answers so far
+
+	requests map[[2]int]uint64 // TASK requests by (family, level), refused ones included (Probe)
 }
 
 func (e *env) RequestPrice() uint64 { return uint64(e.cfg.Tasks.RequestPrice) }
@@ -243,6 +245,10 @@ func (e *env) RequestPrice() uint64 { return uint64(e.cfg.Tasks.RequestPrice) }
 func (e *env) Drop() { e.open = nil }
 
 func (e *env) Task(family, level *big.Int) ([2]*big.Int, bool) {
+	if e.requests != nil && family.IsInt64() && family.Int64() >= 1 && family.Int64() < tasks.NumIDs &&
+		level.IsInt64() && level.Int64() >= 1 && level.Int64() <= int64(e.cfg.Tasks.MaxLevel) {
+		e.requests[[2]int{int(family.Int64()), int(level.Int64())}]++
+	}
 	e.calls++
 	e.open = nil
 	if !family.IsInt64() || family.Int64() < 1 || family.Int64() >= tasks.NumIDs || !e.enabled[family.Int64()] ||

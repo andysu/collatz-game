@@ -55,14 +55,21 @@ type SnapshotEntry struct {
 // number of ticks and its freeze triggers, which a resumed run may change.
 func runConfigHash(c Config) string {
 	// The fields of Config except ticks and freeze, in their order: the hash
-	// of a run made before the freeze section existed stays the same.
+	// of a run made before the freeze section existed stays the same. The
+	// archive section changes what archive.jsonl holds, so a resume with
+	// another one is refused; it is hashed only when it differs from the
+	// default, so the runs made before it existed keep their hash.
 	h := struct {
 		Ticks         uint64           `json:"ticks"`
 		MetricsEvery  uint64           `json:"metrics_every"`
 		SnapshotEvery uint64           `json:"snapshot_every"`
 		World         ecosystem.Config `json:"world"`
 		Evaluator     evaluator.Config `json:"evaluator"`
-	}{0, c.MetricsEvery, c.SnapshotEvery, c.World, c.Evaluator}
+		Archive       *ArchiveConfig   `json:"archive,omitempty"`
+	}{0, c.MetricsEvery, c.SnapshotEvery, c.World, c.Evaluator, nil}
+	if c.Archive != DefaultArchive {
+		h.Archive = &c.Archive
+	}
 	b, _ := json.Marshal(h) // a Config always encodes
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])

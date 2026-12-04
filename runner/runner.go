@@ -12,6 +12,7 @@
 //	genomes.jsonl    every distinct genome of the run, written when first seen
 //	rewards.jsonl    every paid task answer: pool shares and P1 certificates
 //	knowledge.jsonl  archive of results (records, certificates, candidates) with their status and versions
+//	archive.jsonl    archive of algorithms: genomes of the MAP-Elites grid, each once (package archive)
 //	summary.json     final counters
 //	branch.json      of a branch: parent, snapshot, changed configuration, reason
 //	run.json         status: running, frozen, stopped or archived
@@ -53,17 +54,21 @@ type Config struct {
 	MetricsEvery  uint64           `json:"metrics_every"`  // ticks between metrics lines; 0 writes only tick 0 and the stop
 	SnapshotEvery uint64           `json:"snapshot_every"` // ticks between snapshots; 0 writes one only at the stop
 	Freeze        FreezeConfig     `json:"freeze"`
+	Archive       ArchiveConfig    `json:"archive"` // in the configuration hash only when it differs from DefaultArchive
 	World         ecosystem.Config `json:"world"`
 	Evaluator     evaluator.Config `json:"evaluator"`
 }
 
 // DefaultConfig is the configuration used when a file does not set a value.
-var DefaultConfig = Config{Ticks: 1_000, MetricsEvery: 100, SnapshotEvery: 10_000, Freeze: DefaultFreeze, World: ecosystem.DefaultConfig, Evaluator: evaluator.DefaultConfig}
+var DefaultConfig = Config{Ticks: 1_000, MetricsEvery: 100, SnapshotEvery: 10_000, Freeze: DefaultFreeze, Archive: DefaultArchive, World: ecosystem.DefaultConfig, Evaluator: evaluator.DefaultConfig}
 
 // Validate checks the configuration.
 func (c Config) Validate() error {
 	if c.Ticks < 1 || c.Ticks > MaxTicks {
 		return fmt.Errorf("%w: ticks must be in [1, 2^40]", ErrInvalidConfig)
+	}
+	if c.Archive.FamilySize < 0 || c.Archive.FamilySize > 1<<20 {
+		return fmt.Errorf("%w: archive.family_size must be in [0, 2^20]", ErrInvalidConfig)
 	}
 	if c.MetricsEvery > MaxTicks || c.SnapshotEvery > MaxTicks {
 		return fmt.Errorf("%w: metrics_every and snapshot_every must be at most 2^40", ErrInvalidConfig)
@@ -253,6 +258,10 @@ func continueRun(ctx context.Context, dir string, cfg Config, snap SnapshotEntry
 	if err := r.genomes.load(filepath.Join(dir, "genomes.jsonl")); err != nil {
 		return sum, err
 	}
+	r.archive.world = w.Config() // a branch probes with its own rules
+	if err := r.archive.load(dir, w); err != nil {
+		return sum, err
+	}
 	r.metrics.prev, r.metrics.written = w.Stats(), true // the stop line of the snapshot tick is written
 	r.last, r.freeze = &snap, snap.Freeze
 	// Levels opened or closed by a change of rules are not progress.
@@ -270,6 +279,7 @@ type runFiles struct {
 	sink    tee
 	metrics *metricsLog
 	genomes *genomeLog
+	archive *archiver
 	last    *SnapshotEntry // the last snapshot of this run, if any
 	freeze  FreezeState
 	// The knowledge archive as it was when the run was opened.
@@ -292,10 +302,12 @@ func open(cfg Config, dir string, opt Options, appending bool) (*runFiles, error
 	r.lf = lf
 	kpath := filepath.Join(dir, KnowledgeFile)
 	if appending {
-		// A run of 8.10 and before has no archive: it starts empty.
-		if err := createIfMissing(kpath); err != nil {
-			r.close()
-			return nil, fmt.Errorf("runner: %w", err)
+		// A run of 8.10 (8.11.2) and before has no knowledge (algorithm) archive: it starts empty.
+		for _, p := range []string{kpath, filepath.Join(dir, ArchiveFile)} {
+			if err := createIfMissing(p); err != nil {
+				r.close()
+				return nil, fmt.Errorf("runner: %w", err)
+			}
 		}
 	}
 	var enc [len(runFileNames)]*json.Encoder
@@ -327,13 +339,15 @@ func open(cfg Config, dir string, opt Options, appending bool) (*runFiles, error
 		return nil, err
 	}
 	r.sink = tee{[]ecosystem.EventSink{ecosystem.NewJSONLSink(r.outs.bufs[0]), candidateLog{enc[2], cfg.Evaluator.Budget}, r.genomes},
-		rewardLog{enc[4]}, opt.Observer}
+		rewardLog{enc[4]}, opt.Observer, nil}
 	r.sink.files = append(r.sink.files, knowledgeLog{knowledge.NewWriter(r.outs.bufs[5], r.knowledge), cfg.Evaluator.Budget})
+	r.archive = newArchiver(r.outs.bufs[6], cfg.World, cfg.Archive)
+	r.sink.archive = r.archive
 	return r, nil
 }
 
 // runFileNames are the JSON Lines files of a run, in the order of outputs.
-var runFileNames = [...]string{"events.jsonl", "metrics.jsonl", "candidates.jsonl", "genomes.jsonl", "rewards.jsonl", KnowledgeFile}
+var runFileNames = [...]string{"events.jsonl", "metrics.jsonl", "candidates.jsonl", "genomes.jsonl", "rewards.jsonl", KnowledgeFile, ArchiveFile}
 
 // createIfMissing creates an empty file at path unless it exists.
 func createIfMissing(path string) error {
@@ -492,19 +506,26 @@ type tee struct {
 	files   []ecosystem.EventSink
 	rewards ecosystem.EventSink
 	obs     Observer
+	archive *archiver // sees every event, rewards included
 }
 
 func (t tee) Emit(e ecosystem.Event) error {
 	if e.Kind == ecosystem.EventReward {
-		return t.rewards.Emit(e)
-	}
-	for _, f := range t.files {
-		if err := f.Emit(e); err != nil {
+		if err := t.rewards.Emit(e); err != nil {
 			return err
 		}
+	} else {
+		for _, f := range t.files {
+			if err := f.Emit(e); err != nil {
+				return err
+			}
+		}
+		if t.obs != nil {
+			t.obs.Emit(e)
+		}
 	}
-	if t.obs != nil {
-		t.obs.Emit(e)
+	if t.archive != nil {
+		return t.archive.Emit(e)
 	}
 	return nil
 }

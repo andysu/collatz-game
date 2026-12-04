@@ -152,8 +152,8 @@ func copyHistory(parent, dir string, e SnapshotEntry) error {
 		return fmt.Errorf("%w: %w", ErrSnapshot, err)
 	}
 	for _, name := range runFileNames {
-		if _, ok := e.Files[name]; !ok && name == KnowledgeFile {
-			// A snapshot of 8.10 and before: the branch starts an empty archive.
+		if _, ok := e.Files[name]; !ok && (name == KnowledgeFile || name == ArchiveFile) {
+			// A snapshot made before the archive existed: the branch starts it empty.
 			if err := createIfMissing(filepath.Join(dir, name)); err != nil {
 				return fmt.Errorf("runner: %w", err)
 			}
