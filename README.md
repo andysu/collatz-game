@@ -73,7 +73,7 @@ go test ./...
 
 ### Пакет `vm`
 
-Віртуальна машина, що виконує геноми організмів: лінійний регістровий байткод над великими числами. Повний опис інструкцій, вартості й лімітів — [docs/vm.md](docs/vm.md).
+Віртуальна машина, що виконує геноми організмів: лінійний регістровий байткод над великими числами. Формат 2 (`RunProgram`, пункт 8.12.1) — bytecode геному v2: функції з власними кадрами регістрів (`CALL`/`RET`, глибина до 64), значення `Vec` (до 1024 елементів, купа одного запуску), `POW`, `POWMOD`, порівняння й доступ до пам'яті за адресою з регістра; світ його ще не використовує (пункт 8.12.4). Повний опис інструкцій, вартості й лімітів — [docs/vm.md](docs/vm.md).
 
 - `Run(prog, limits, costs, state, rng)` виконує програму один раз і повертає причину зупинки, кроки, витрачене паливо, подані числа (`SUBMIT`) і регістри. `RunEnv(…, env)` додає світ через інтерфейс `Env`: інструкції `TASK` (запит завдання), `ANSWER` (відповідь), `ENERGY` (власна енергія на початку тіку) і `LEVEL` (відкритий рівень сімейства); ціни запиту й перевірки списуються з палива.
 - 16 регістрів `big.Int`, постійна пам'ять організму між запусками (`State`), `r0` на старті — вік організму.
@@ -211,7 +211,7 @@ go run ./cmd/cal -serve 127.0.0.1:8080 -ticks 5000
 |---|---|
 | `collatz/` | Математичне ядро: функції, метрики, детектор циклів, блоковий перехід, тести |
 | `ledger/` | Журнал відкриттів: формат запису, запис і читання з перевіркою, відтворення, тести |
-| `vm/` | Віртуальна машина організмів, тести й fuzz-тест |
+| `vm/` | Віртуальна машина організмів (формати 1 і 2), тести, fuzz-тести й бенчмарки |
 | `genome/` | Геноми: генерація, мутації, hash, серіалізація, тести |
 | `evaluator/` | Довірений оцінювач: метрики, ніші, вартість, нагороди, тести |
 | `ecosystem/` | Світ: місця популяції, двофазний тік, енергія й витрати, розмноження, завдання й пул, рівні, іммігранти для тестів, журнал подій, знімок і відновлення стану, зміна правил для гілки, тести |
@@ -301,7 +301,7 @@ Record fields: `schema`, `seq`, `prev_hash`, `recorded_at` (UTC), `start`, `map`
 
 ### Package `vm`
 
-Virtual machine that runs organism genomes: linear register bytecode over big integers. Full description of instructions, costs and limits: [docs/vm.md](docs/vm.md) (Ukrainian).
+Virtual machine that runs organism genomes: linear register bytecode over big integers. Format 2 (`RunProgram`, item 8.12.1) is the bytecode of genome v2: functions with their own register frames (`CALL`/`RET`, depth up to 64), `Vec` values (up to 1,024 elements, a heap per run), `POW`, `POWMOD`, comparisons and memory access at a register address; the world does not use it yet (item 8.12.4). Full description of instructions, costs and limits: [docs/vm.md](docs/vm.md) (Ukrainian).
 
 - `Run(prog, limits, costs, state, rng)` executes a program once and returns the halt reason, steps, fuel used, submitted numbers (`SUBMIT`) and registers. `RunEnv(…, env)` adds the world through the `Env` interface: the instructions `TASK` (request a task), `ANSWER` (answer it), `ENERGY` (own energy at the start of the tick) and `LEVEL` (open level of a family); request and verification prices are paid from the fuel.
 - 16 `big.Int` registers, persistent organism memory between runs (`State`), `r0` holds the organism's age at start.
@@ -439,7 +439,7 @@ The page `http://127.0.0.1:8080/` shows the world while it runs; after the run i
 |---|---|
 | `collatz/` | Mathematical core: functions, metrics, cycle detector, block transition, tests |
 | `ledger/` | Discovery ledger: record format, verified writing and reading, reproduction, tests |
-| `vm/` | Organism virtual machine, tests and fuzz test |
+| `vm/` | Organism virtual machine (formats 1 and 2), tests, fuzz tests and benchmarks |
 | `genome/` | Genomes: generation, mutation, hash, serialization, tests |
 | `evaluator/` | Trusted evaluator: metrics, niches, cost, rewards, tests |
 | `ecosystem/` | World: population slots, two-phase tick, energy and costs, reproduction, tasks and pool, levels, test immigrants, event log, state snapshot and restore, rule changes for a branch, tests |

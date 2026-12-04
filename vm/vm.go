@@ -9,6 +9,11 @@
 // memory addresses wrap modulo program and memory length, and an unknown
 // opcode is a no-op. Mutation can therefore never produce an invalid program.
 //
+// Format 2 (RunProgram, docs/ARCH.md 11.6, 12.6) adds functions with
+// their own register frames, Vec values and a few operations; its bytecode
+// comes from the DSL compiler, but any Program is safe to run as well. A
+// format 1 program executes the format 2 opcodes as NOP.
+//
 // The full instruction set and cost model are documented in docs/vm.md.
 package vm
 
@@ -135,6 +140,10 @@ type Limits struct {
 	MaxBits    uint   `json:"max_bits"`    // maximum bit length of any register or memory value
 	MaxSubmits int    `json:"max_submits"` // maximum accepted submissions per run
 	MemSize    int    `json:"mem_size"`    // number of persistent memory cells
+	// Format 2 only; 0 selects DefaultMaxDepth, DefaultMaxVecLen, DefaultHeapWords.
+	MaxDepth  int    `json:"max_depth,omitempty"`   // frames on the call stack, the entry function included
+	MaxVecLen int    `json:"max_vec_len,omitempty"` // elements of one Vec
+	HeapWords uint64 `json:"heap_words,omitempty"`  // 64-bit words of all Vec elements of a run
 }
 
 // Costs is the fuel model: an instruction costs Base + PerWord * work, where
@@ -174,6 +183,8 @@ const (
 	OutOfFuel                   // the next instruction cost more than the remaining fuel
 	StepLimit                   // MaxSteps instructions executed
 	MemoryFault                 // a result would exceed MaxBits, or a negative shift
+	DepthFault                  // format 2: a call would exceed MaxDepth frames
+	HeapFault                   // format 2: a Vec would exceed MaxVecLen elements or the Vecs HeapWords words
 )
 
 func (h Halt) String() string {
@@ -186,6 +197,10 @@ func (h Halt) String() string {
 		return "step_limit"
 	case MemoryFault:
 		return "memory_fault"
+	case DepthFault:
+		return "depth_fault"
+	case HeapFault:
+		return "heap_fault"
 	default:
 		return "unknown"
 	}
@@ -267,7 +282,7 @@ func RunEnv(prog []Instr, l Limits, c Costs, st *State, rng *rand.Rand, env Env)
 			return res
 		}
 
-		work := cost(in.Op, a, b, cc, cell, l)
+		work := cost(in.Op, a, b, cc, cell, l.MaxBits)
 		price := c.Base + c.PerWord*work
 		var vals []*big.Int // ANSWER operands
 		unpaid := false     // TASK whose request price the fuel does not cover
@@ -467,7 +482,7 @@ func RunEnv(prog []Instr, l Limits, c Costs, st *State, rng *rand.Rand, env Env)
 // cost returns the work of an instruction in 64-bit words, computed before
 // executing it from operand sizes only. cell is the memory cell addressed by
 // LOAD or STORE, or nil.
-func cost(op Op, a, b, c, cell *big.Int, l Limits) uint64 {
+func cost(op Op, a, b, c, cell *big.Int, maxBits uint) uint64 {
 	switch op {
 	case SET, JMP, JZ, HALT:
 		return 0
@@ -481,14 +496,14 @@ func cost(op Op, a, b, c, cell *big.Int, l Limits) uint64 {
 		w := max(words(b), words(c))
 		return w * w
 	case SHL:
-		n, ok := clampBits(c, l.MaxBits)
+		n, ok := clampBits(c, maxBits)
 		if !ok {
 			return words(b)
 		}
 		return words(b) + uint64(n)/64
 	case RAND:
-		k, _ := clampBits(b, l.MaxBits)
-		return uint64(min(k, l.MaxBits))/64 + 1
+		k, _ := clampBits(b, maxBits)
+		return uint64(min(k, maxBits))/64 + 1
 	case JLT, JEQ:
 		return max(words(a), words(b))
 	case LOAD:
