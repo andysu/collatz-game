@@ -252,7 +252,7 @@ func TestRunIsDeterministic(t *testing.T) {
 			t.Fatal(err)
 		}
 		var all []byte
-		for _, name := range []string{"events.jsonl", "metrics.jsonl", "candidates.jsonl", "genomes.jsonl", "rewards.jsonl", "summary.json"} {
+		for _, name := range []string{"events.jsonl", "metrics.jsonl", "candidates.jsonl", "genomes.jsonl", "rewards.jsonl", "knowledge.jsonl", "summary.json"} {
 			b, _ := os.ReadFile(filepath.Join(dir, name))
 			b = bytes.ReplaceAll(b, []byte(dir), nil) // summary.json holds the directory
 			all = append(all, b...)
@@ -414,7 +414,7 @@ func TestResumeContinues(t *testing.T) {
 	if sa.Stats != sb.Stats || sa.Stats.Tick != 120 || sa.Stats.Records == 0 {
 		t.Fatalf("stats differ:\n%+v\n%+v", sa.Stats, sb.Stats)
 	}
-	for _, name := range []string{"events.jsonl", "metrics.jsonl", "candidates.jsonl", "genomes.jsonl", "rewards.jsonl", "ledger.jsonl",
+	for _, name := range []string{"events.jsonl", "metrics.jsonl", "candidates.jsonl", "genomes.jsonl", "rewards.jsonl", "knowledge.jsonl", "ledger.jsonl",
 		"snapshots/manifest.jsonl", "snapshots/tick-000000000120.json.gz", "snapshots/tick-000000000060.json.gz"} {
 		a, err := os.ReadFile(filepath.Join(whole, name))
 		if err != nil {

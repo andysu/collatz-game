@@ -454,6 +454,11 @@ func (w *World) payDiscoveries(envs []*taskEnv) error {
 				continue
 			}
 			w.certified.add(s.key)
+			c := rewardEvent(w.stats.Tick, e.o, s, 0)
+			c.Kind = EventCertificate
+			if err := w.events.Emit(c); err != nil {
+				return err
+			}
 			if pay <= 0 {
 				continue
 			}

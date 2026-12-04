@@ -194,6 +194,12 @@ func (r *runFiles) matches(e SnapshotEntry) error {
 		return err
 	}
 	for _, name := range runFileNames {
+		if name == KnowledgeFile {
+			if err := checkKnowledgeTail(r.knowledge, r.knowledgeEnds, sizes[name], e.Files[name]); err != nil {
+				return err
+			}
+			continue
+		}
 		if sizes[name] != e.Files[name] {
 			return fmt.Errorf("%w: %s has %d bytes, the snapshot of tick %d expects %d; continue from a snapshot in a new branch",
 				ErrSnapshot, name, sizes[name], e.Tick, e.Files[name])

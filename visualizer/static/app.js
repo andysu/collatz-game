@@ -233,6 +233,7 @@ function eventText(e) {
       (e.life ? `, нащадків ${fmt.format(e.life.children)}, рекордів ${fmt.format(e.life.records)}` : "")];
     case "record": return ["рекорд", `${o}: ${e.record.metric} = ${e.record.value}`];
     case "level": return ["рівень", `${e.task.family}: відкрито рівень ${e.task.level} (${e.task.level * 8} біт)`];
+    case "certificate": return ["сертифікат", `${o}: клас ${shortNumber(e.task.answer[0])} mod 2^${e.task.answer[2]} спускається`];
     case "candidate": return ["кандидат", `${o}: ${shortNumber(e.number)} не спустилося нижче себе за бюджет кроків`];
     default: return [e.kind, o];
   }

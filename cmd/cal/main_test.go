@@ -242,6 +242,34 @@ func TestMeasure(t *testing.T) {
 	}
 }
 
+func TestVerify(t *testing.T) {
+	dir := t.TempDir()
+	runs := filepath.Join(dir, "runs")
+	if code, _, errOut := call(t, "-ticks", "200", "-seed", "1", "-runs", runs, "-every", "0"); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	entries, _ := os.ReadDir(runs)
+	run := filepath.Join(runs, entries[0].Name())
+	code, out, errOut := call(t, "-verify", run, "-recheck", "10")
+	if code != 0 || !strings.Contains(out, ", rejected 0") || strings.Contains(out, "checked now 0") || !strings.Contains(out, "archive: ") {
+		t.Fatalf("exit %d:\n%s%s", code, out, errOut)
+	}
+	if code, out, _ := call(t, "-verify", run); code != 0 || !strings.Contains(out, "checked now 0") {
+		t.Fatalf("second verify: exit %d: %s", code, out)
+	}
+	for name, args := range map[string][]string{
+		"other flag":    {"-verify", run, "-ticks", "5"},
+		"empty":         {"-verify", ""},
+		"recheck 0":     {"-verify", run, "-recheck", "0"},
+		"recheck alone": {"-recheck", "5", "-runs", runs},
+		"not a run":     {"-verify", dir},
+	} {
+		if code, _, errOut := call(t, args...); code != 2 || errOut == "" {
+			t.Errorf("%s: exit %d, stderr %q", name, code, errOut)
+		}
+	}
+}
+
 // Runs started in the same second get distinct directories.
 func TestSameSecondRuns(t *testing.T) {
 	runs := t.TempDir()

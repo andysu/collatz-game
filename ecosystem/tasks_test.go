@@ -3,6 +3,7 @@ package ecosystem
 import (
 	"math/big"
 	"math/rand/v2"
+	"strings"
 	"testing"
 
 	"github.com/andysu/collatz-game/collatz"
@@ -425,6 +426,29 @@ func TestCertificateReward(t *testing.T) {
 		p.Paid != cfg.Tasks.CertReward || s.PoolPaid != 0 || s.Rewards != cfg.Tasks.CertReward || n != 1 || sum != cfg.Tasks.CertReward ||
 		len(w.certified.keys) != 1 {
 		t.Fatalf("earned %d %d, %+v, pool %d, rewards %d, %d events", a.Earned, b.Earned, p, s.PoolPaid, s.Rewards, n)
+	}
+	// One certificate event, before its reward, with the certificate.
+	var kinds []string
+	for _, e := range sink.events {
+		if e.Kind == EventCertificate || e.Kind == EventReward {
+			kinds = append(kinds, e.Kind)
+		}
+		if e.Kind == EventCertificate && (e.Organism != a.ID || e.Task == nil || strings.Join(e.Task.Answer, " ") != "1 2 2 1 2") {
+			t.Fatalf("certificate event %+v", e)
+		}
+	}
+	if strings.Join(kinds, " ") != "certificate reward" {
+		t.Fatalf("events %v", kinds)
+	}
+	// Without certificate_reward the certificate is still reported.
+	cfg.Tasks.CertReward = 0
+	w, sink, _ = emptyWorld(t, cfg)
+	place(w, p1Prover, 50_000, 3)
+	if err := w.Step(); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := countKind(sink.events, EventCertificate); n != 1 {
+		t.Fatalf("%d certificate events without a reward", n)
 	}
 	checkInvariants(t, w)
 	if DefaultTasks.Weights.poolSum() != 6 {

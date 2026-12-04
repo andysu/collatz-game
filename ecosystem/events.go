@@ -18,6 +18,10 @@ const (
 	EventCandidate = "candidate" // new number did not descend within the evaluator budget; Number holds it
 	EventReward    = "reward"    // pool share paid for a correct answer; Task and Reward describe it
 	EventLevel     = "level"     // a family opened its next level; Task names it (Organism is 0)
+	// EventCertificate: a new certificate of a discovery family (P1) was
+	// archived; Task holds the instance and the certificate. It comes before
+	// the reward event of the certificate, also when certificate_reward is 0.
+	EventCertificate = "certificate"
 )
 
 // Death causes.
@@ -44,7 +48,7 @@ type Event struct {
 	Record     *RecordRef        `json:"record,omitempty"`
 	Number     string            `json:"number,omitempty"` // decimal, for EventCandidate
 	Life       *Life             `json:"life,omitempty"`   // summary of the life, for EventDeath
-	Task       *TaskRef          `json:"task,omitempty"`   // for EventReward and EventLevel
+	Task       *TaskRef          `json:"task,omitempty"`   // for EventReward, EventLevel and EventCertificate
 	Reward     int64             `json:"reward,omitempty"` // for EventReward
 
 	// Genome is the new organism's genome in found, immigrate and birth

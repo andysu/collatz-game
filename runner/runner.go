@@ -11,6 +11,7 @@
 //	candidates.jsonl new numbers that did not descend within the evaluator budget
 //	genomes.jsonl    every distinct genome of the run, written when first seen
 //	rewards.jsonl    every paid task answer: pool shares and P1 certificates
+//	knowledge.jsonl  archive of results (records, certificates, candidates) with their status and versions
 //	summary.json     final counters
 //	branch.json      of a branch: parent, snapshot, changed configuration, reason
 //	run.json         status: running, frozen, stopped or archived
@@ -34,6 +35,7 @@ import (
 
 	"github.com/andysu/collatz-game/ecosystem"
 	"github.com/andysu/collatz-game/evaluator"
+	"github.com/andysu/collatz-game/knowledge"
 	"github.com/andysu/collatz-game/ledger"
 )
 
@@ -269,6 +271,9 @@ type runFiles struct {
 	genomes *genomeLog
 	last    *SnapshotEntry // the last snapshot of this run, if any
 	freeze  FreezeState
+	// The knowledge archive as it was when the run was opened.
+	knowledge     []knowledge.Entry
+	knowledgeEnds []int64
 }
 
 // open opens the ledger and the run files of dir: new files, or for a resumed
@@ -284,6 +289,14 @@ func open(cfg Config, dir string, opt Options, appending bool) (*runFiles, error
 		return nil, fmt.Errorf("runner: %w", err)
 	}
 	r.lf = lf
+	kpath := filepath.Join(dir, KnowledgeFile)
+	if appending {
+		// A run of 8.10 and before has no archive: it starts empty.
+		if err := createIfMissing(kpath); err != nil {
+			r.close()
+			return nil, fmt.Errorf("runner: %w", err)
+		}
+	}
 	var enc [len(runFileNames)]*json.Encoder
 	for i, name := range runFileNames {
 		b, err := r.outs.open(dir, name, appending)
@@ -292,6 +305,18 @@ func open(cfg Config, dir string, opt Options, appending bool) (*runFiles, error
 			return nil, err
 		}
 		enc[i] = json.NewEncoder(b)
+	}
+	// The archive is locked for the whole run (cal -verify appends to it too)
+	// and read only then, so that the writer continues after its last entry.
+	if err := lockFile(r.outs.files[5]); err != nil {
+		r.close()
+		return nil, err
+	}
+	if appending {
+		if r.knowledge, r.knowledgeEnds, err = knowledge.ReadFile(kpath); err != nil {
+			r.close()
+			return nil, fmt.Errorf("%w: %s: %w", ErrSnapshot, KnowledgeFile, err)
+		}
 	}
 	r.metrics = &metricsLog{enc: enc[1]}
 	r.genomes = &genomeLog{enc[3], map[string]bool{}}
@@ -302,11 +327,24 @@ func open(cfg Config, dir string, opt Options, appending bool) (*runFiles, error
 	}
 	r.sink = tee{[]ecosystem.EventSink{ecosystem.NewJSONLSink(r.outs.bufs[0]), candidateLog{enc[2], cfg.Evaluator.Budget}, r.genomes},
 		rewardLog{enc[4]}, opt.Observer}
+	r.sink.files = append(r.sink.files, knowledgeLog{knowledge.NewWriter(r.outs.bufs[5], r.knowledge), cfg.Evaluator.Budget})
 	return r, nil
 }
 
 // runFileNames are the JSON Lines files of a run, in the order of outputs.
-var runFileNames = [...]string{"events.jsonl", "metrics.jsonl", "candidates.jsonl", "genomes.jsonl", "rewards.jsonl"}
+var runFileNames = [...]string{"events.jsonl", "metrics.jsonl", "candidates.jsonl", "genomes.jsonl", "rewards.jsonl", KnowledgeFile}
+
+// createIfMissing creates an empty file at path unless it exists.
+func createIfMissing(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
 
 func (r *runFiles) close() {
 	r.outs.close()

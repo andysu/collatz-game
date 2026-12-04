@@ -97,6 +97,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	archive := fs.String("archive-run", "", "mark the run in this directory as archived")
 	branch := fs.String("branch", "", "start a branch from this snapshot file of a run; -config holds the changed values")
 	reason := fs.String("reason", "", "why the branch is made (with -branch)")
+	verify := fs.String("verify", "", "check again the results in knowledge.jsonl of the run in this directory")
+	recheck := fs.Uint64("recheck", 100, "with -verify: a candidate is rechecked with this many times its budget")
 	measureSnap := fs.String("measure", "", "measure the genomes of this snapshot file of a run on the measurement sets")
 	sets := fs.String("set", "anchor,validation,hidden", "measurement sets, comma-separated (with -measure)")
 	hiddenSeed := fs.Uint64("hidden-seed", 0, "seed of the hidden set (with -measure; default: random, printed)")
@@ -125,6 +127,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "archived: %s at tick %d\n", *archive, st.Tick)
 		return exitOK
+	}
+	if flagSet(fs, "verify") {
+		return runVerify(ctx, fs, *verify, *recheck, stdout, stderr)
+	}
+	if flagSet(fs, "recheck") {
+		fmt.Fprintf(stderr, "cal: -recheck is used only with -verify\n")
+		return exitUsage
 	}
 	if flagSet(fs, "measure") {
 		return runMeasure(ctx, fs, *measureSnap, *sets, *hiddenSeed, *perLevel, *levels, *vmRuns, stdout, stderr)
@@ -315,6 +324,34 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if sum.Stopped == runner.StopInterrupted {
 		return exitInterrupted
 	}
+	return exitOK
+}
+
+// runVerify is cal -verify.
+func runVerify(ctx context.Context, fs *flag.FlagSet, dir string, recheck uint64, stdout, stderr io.Writer) int {
+	bad := false
+	fs.Visit(func(f *flag.Flag) { bad = bad || f.Name != "verify" && f.Name != "recheck" })
+	if bad || dir == "" || recheck < 1 {
+		fmt.Fprintf(stderr, "cal: -verify takes a run directory and only -recheck (≥ 1)\n")
+		return exitUsage
+	}
+	sum, err := runner.Verify(ctx, dir, runner.VerifyOptions{Recheck: recheck})
+	if err == nil || errors.Is(err, context.Canceled) {
+		fmt.Fprintf(stdout, "results %d, checked now %d: reproduced %d, rejected %d; beyond the limits of the check %d\n",
+			sum.Results, sum.Checked, sum.Reproduced, sum.Rejected, sum.Skipped)
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		fmt.Fprintf(stderr, "cal: verification interrupted; the checks done are written\n")
+		return exitInterrupted
+	case err != nil:
+		fmt.Fprintf(stderr, "cal: %v\n", err)
+		if errors.Is(err, runner.ErrRunning) || errors.Is(err, runner.ErrBusy) || errors.Is(err, runner.ErrKnowledge) || errors.Is(err, runner.ErrNoStatus) {
+			return exitUsage
+		}
+		return exitFailure
+	}
+	fmt.Fprintf(stdout, "archive: %s\n", filepath.Join(dir, runner.KnowledgeFile))
 	return exitOK
 }
 
